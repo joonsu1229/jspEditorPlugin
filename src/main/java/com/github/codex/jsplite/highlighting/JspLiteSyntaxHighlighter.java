@@ -93,7 +93,9 @@ public final class JspLiteSyntaxHighlighter implements SyntaxHighlighter {
         if (tokenType == JspLiteTokenTypes.CSS_VALUE) return CSS_VALUE_KEYS;
         if (tokenType == JspLiteTokenTypes.NUMBER) return NUMBER_KEYS;
         if (tokenType == JspLiteTokenTypes.STRING) return STRING_KEYS;
-        if (tokenType == JspLiteTokenTypes.OPERATOR) return OPERATOR_KEYS;
+        if (tokenType == JspLiteTokenTypes.OPERATOR || tokenType == JspLiteTokenTypes.LBRACE || tokenType == JspLiteTokenTypes.RBRACE
+                || tokenType == JspLiteTokenTypes.LPAREN || tokenType == JspLiteTokenTypes.RPAREN
+                || tokenType == JspLiteTokenTypes.LBRACKET || tokenType == JspLiteTokenTypes.RBRACKET) return OPERATOR_KEYS;
         if (tokenType == JspLiteTokenTypes.CODE_COMMENT) return CODE_COMMENT_KEYS;
         if (tokenType == JspLiteTokenTypes.BAD_CHARACTER) return BAD_CHARACTER_KEYS;
         return EMPTY;

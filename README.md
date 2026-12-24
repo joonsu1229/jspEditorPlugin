@@ -27,6 +27,23 @@ IntelliJ IDEA Community Edition은 Ultimate Edition처럼 JSP/Java EE 지원을 
 - `<script src="...">`로 연결된 JavaScript 파일의 함수 선언 이동
 - `Settings > Editor > Color Scheme > JSP Lite` 색상 설정 페이지 제공
 
+## 0.1.8 변경점
+
+- 괄호 짝과 태그 짝(`<c:if>`와 `</c:if>`)을 강조합니다.
+- 여는 태그의 `>`를 입력하면 닫는 태그를 넣습니다.
+- 함수, 스크립틀릿, 주석, `<script>`, `<style>`, 커스텀 태그 블록을 접을 수 있습니다.
+- Structure 창과 `Ctrl+F12`에 파일 안의 함수 목록을 보여줍니다.
+- 짝이 맞지 않는 JSP/JSTL 태그를 경고합니다. (`Settings > Editor > Inspections > JSP Lite`에서 끌 수 있음)
+- include된 JSP와 그 JSP가 불러오는 JS에서도 함수를 찾습니다.
+- 스크립틀릿과 `<%@ page import %>`의 클래스 이름에서 자바 파일로 이동합니다. (메서드, 타입 분석은 하지 않음)
+- `<script src>`, `<link href>` 파일로 이동합니다.
+- include, script, link 경로를 자동완성합니다.
+- `.tld`, `.tag` 파일의 커스텀 태그와 속성, `fn:` 함수를 자동완성합니다. include된 JSP에 선언된 taglib도 인식합니다.
+- JSP 코드가 있는 줄은 `<!-- -->` 대신 `<%-- --%>`로 주석 처리합니다.
+- 주석 처리된 함수로 이동하지 않습니다.
+- `<option <c:if test="...">selected</c:if>>` 하이라이팅을 바로잡았습니다.
+- 큰 파일에서 편집 후 백그라운드 분석이 오래 걸리던 문제를 개선했습니다.
+
 ## 0.1.7 변경점
 
 - `<%@ include %>`, `<jsp:include>`, `<jsp:forward>` 경로 이동이 동작하지 않던 문제를 고쳤습니다.
@@ -52,7 +69,7 @@ IntelliJ IDEA Community Edition은 Ultimate Edition처럼 JSP/Java EE 지원을 
 빌드된 ZIP 파일을 IntelliJ IDEA Community Edition에 직접 설치합니다.
 
 ```text
-build\distributions\jsp-lite-intellij-plugin-0.1.7.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.8.zip
 ```
 
 설치 순서:
@@ -61,7 +78,7 @@ build\distributions\jsp-lite-intellij-plugin-0.1.7.zip
 2. `File > Settings > Plugins`로 이동합니다.
 3. 톱니바퀴 아이콘을 누릅니다.
 4. `Install Plugin from Disk...`를 선택합니다.
-5. `build\distributions\jsp-lite-intellij-plugin-0.1.7.zip`을 선택합니다.
+5. `build\distributions\jsp-lite-intellij-plugin-0.1.8.zip`을 선택합니다.
 6. IntelliJ를 재시작합니다.
 
 `.jsp` 파일이 여전히 plain text나 다른 파일 형식으로 열린다면 `Settings > Editor > File Types`에서 `*.jsp` 등록을 확인하세요. 잘못된 파일 형식에 등록되어 있으면 제거한 뒤 `JSP Lite`에 다시 추가하면 됩니다.
@@ -95,7 +112,7 @@ build\distributions\
 현재 버전의 설치 파일:
 
 ```text
-build\distributions\jsp-lite-intellij-plugin-0.1.7.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.8.zip
 ```
 
 ## 개발 환경
@@ -134,9 +151,8 @@ JSP Lite가 목표로 하는 범위:
 - Servlet/Jakarta EE 프로젝트 모델 통합
 - Java type resolution
 - Java refactoring inside JSP scriptlet
-- JSP inspection
+- 태그 짝 외의 JSP inspection
 - JSP 컴파일 또는 런타임 검증
-- TLD 기반 완전한 taglib 분석
 
 ## 구조
 
@@ -148,6 +164,14 @@ src/main/java/com/github/codex/jsplite/
   lexer/
     JspLiteLexer.java
     JspLiteTokenTypes.java
+  structure/
+    JspLiteStructure.java
+    JspLiteStructureViewFactory.java
+  project/
+    JspLiteProjectFiles.java
+    JspLiteTagLibrary.java
+  inspection/
+    JspLiteUnclosedTagInspection.java
   highlighting/
     JspLiteSyntaxHighlighter.java
     JspLiteColorSettingsPage.java
@@ -156,8 +180,14 @@ src/main/java/com/github/codex/jsplite/
     JspLiteCompletionContributor.java
   editor/
     JspLiteCommenter.java
+    JspLiteBraceMatcher.java
+    JspLiteTypedHandler.java
+    JspLiteTagHighlightFactory.java
+    JspLiteFoldingBuilder.java
+    JspLiteWordSelectionFilter.java
   navigation/
     JspLiteGotoDeclarationHandler.java
+    JspLiteJavaClasses.java
 ```
 
 ## 주의사항

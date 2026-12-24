@@ -56,6 +56,13 @@ public class JspLiteLexerTest extends TestCase {
         assertToken(text, "\"b\"", "HTML_STRING");
     }
 
+    public void testCustomTagDirectlyInsideTag() {
+        String text = "<option value=\"1\" <c:if test=\"${a}\">selected</c:if> class=\"b\">text</option>";
+        assertToken(text, "selected", "HTML_ATTRIBUTE");
+        assertToken(text, "class", "HTML_ATTRIBUTE");
+        assertToken(text, "text", "TEXT");
+    }
+
     public void testNestedTagInAttribute() {
         String text = "<input value=\"<c:out value=\"${x}\"/>\" class=\"b\">text";
         assertToken(text, "c:out", "HTML_TAG");
@@ -129,7 +136,7 @@ public class JspLiteLexerTest extends TestCase {
 
     public void testElWithMapLiteral() {
         String text = "<p>${ {'a':1}.a }</p>";
-        assertToken(text, "}", "OPERATOR");
+        assertToken(text, "}", "RBRACE");
         assertEquals("EL_EXPRESSION[}]", tokens(text).get(tokens(text).size() - 5));
     }
 

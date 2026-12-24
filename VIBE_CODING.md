@@ -20,8 +20,8 @@ Community Edition 사용자가 레거시 JSP 프로젝트를 열었을 때 최�
 
 ## 현재 버전
 
-- Plugin version: `0.1.7`
-- 설치 ZIP: `build/distributions/jsp-lite-intellij-plugin-0.1.7.zip`
+- Plugin version: `0.1.8`
+- 설치 ZIP: `build/distributions/jsp-lite-intellij-plugin-0.1.8.zip`
 - 0.1.6 핵심 변경: 다크 테마 기준 단일 RGB 제거, `JBColor(light, dark)`와 IntelliJ 기본 Color Scheme fallback 사용
 
 ## 중요한 설계 원칙
@@ -87,6 +87,18 @@ JSP Lite의 가장 중요한 파일입니다. 별도 grammar generator 없이 `L
 - 상태는 `host | inner | 따옴표 | 중첩 태그` 비트 조합입니다. 새 영역은 조합 상수를 늘리지 말고 해당 비트에 추가합니다.
 - 증분 하이라이팅은 상태 0(`TOP`)에서 재시작하므로 `TOP`은 줄 시작에서만 씁니다.
 - lexer는 완전한 parser가 아니므로 지나치게 복잡한 문법 검증을 넣지 않는 편이 낫습니다.
+
+### `JspLiteStructure.java`
+
+토큰을 한 번 훑어 태그 짝, 함수, 스크립틀릿, 주석 위치를 구합니다. 파일이 바뀔 때마다 한 번만 만들어 접기, 구조 보기, 경고, 짝 표시, 이동이 함께 씁니다. 새 기능도 파일을 따로 훑지 말고 여기에 추가합니다.
+
+### `JspLiteProjectFiles.java`, `JspLiteTagLibrary.java`
+
+include, script, taglib 경로를 해석하고 `.tld`, `.tag`를 읽습니다. 파일별 결과는 수정 시각 기준으로 캐시합니다.
+
+### `JspLiteParserDefinition.java`
+
+토큰을 64~1024개 묶음(`CHUNK`)으로 나눕니다. 문법적 의미는 없고, 토큰을 파일 바로 아래에 모두 늘어놓으면 IDE의 위치 검색이 느려지기 때문입니다. AST를 직접 훑는 코드는 이 묶음을 고려해야 합니다.
 
 ### `JspLiteSyntaxHighlighter.java`
 
@@ -195,7 +207,7 @@ include path 해석 순서: 상대 경로는 현재 파일 기준, `/...`는 `we
 생성물:
 
 ```text
-build\distributions\jsp-lite-intellij-plugin-0.1.7.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.8.zip
 ```
 
 ## 로컬 환경 의존성
@@ -239,21 +251,16 @@ Ultimate JSP 지원을 복제하지 말고, lightweight lexer/regex 기반 편�
 
 ## 다음에 하기 좋은 개선 후보
 
-- `fn:` JSTL functions 자동완성 추가
-- JSTL sql/xml prefix 자동완성 옵션 추가
-- `<jsp:param name="" value="" />` 같은 tag별 attribute tail 개선
-- `.tag` 파일에서 tag directive 자동완성 강화
-- include path 자동완성
-- `<link href="...">`, `<script src="...">` 경로 이동 추가
+- 스크립틀릿 변수의 메서드 이동 (타입 분석 필요)
+- JSTL sql/xml 태그 자동완성
 - CSS class/id에서 HTML 사용처 이동
-- JS 함수 탐색 regex 테스트 케이스 추가
 - README에 스크린샷 추가
 
 ## 현재 한계
 
 - JSP 문법 검증을 하지 않습니다.
 - Java import/type/method resolution을 하지 않습니다.
-- TLD 파일을 읽어 taglib를 완전 분석하지 않습니다.
+- TLD에서는 태그, 속성, 함수 이름만 읽고 타입은 검사하지 않습니다.
 - JavaScript AST를 만들지 않습니다.
 - 동적 include, 동적 script src, 복잡한 EL은 제한적으로만 인식합니다.
 
@@ -266,4 +273,4 @@ Ultimate JSP 지원을 복제하지 말고, lightweight lexer/regex 기반 편�
 - [x] completion contributor 등록
 - [x] goto declaration handler 등록
 - [x] 0.1.6 테마 색상 개선
-- [x] `jsp-lite-intellij-plugin-0.1.7.zip` 빌드 완료
+- [x] `jsp-lite-intellij-plugin-0.1.8.zip` 빌드 완료

@@ -2,15 +2,14 @@ package com.github.codex.jsplite.navigation;
 
 import com.github.codex.jsplite.JspLiteFileType;
 import com.github.codex.jsplite.lexer.JspLiteTokenTypes;
+import com.github.codex.jsplite.project.JspLiteProjectFiles;
+import com.github.codex.jsplite.structure.JspLiteStructure;
 import com.intellij.codeInsight.navigation.actions.GotoDeclarationHandler;
-import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
-import com.intellij.openapi.fileEditor.impl.LoadTextUtil;
 import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.project.ProjectUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
@@ -22,9 +21,9 @@ import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.util.PsiUtilCore;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,10 +33,6 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
     private static final Pattern SCRIPT_ATTRIBUTE = Pattern.compile(
             "\\son[a-z]+\\s*=\\s*(['\"])|\\shref\\s*=\\s*(['\"])\\s*javascript:",
             Pattern.CASE_INSENSITIVE
-    );
-    private static final Pattern SCRIPT_SRC = Pattern.compile(
-            "<script\\b[^>]*\\bsrc\\s*=\\s*(['\"])(.*?)\\1[^>]*>",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL
     );
     private static final Pattern FUNCTION_DECLARATION = Pattern.compile(
             "(?:\\bfunction\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\()"
@@ -53,10 +48,6 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
                     + "|(?:\\b['\"]([A-Za-z_$][A-Za-z0-9_$]*)['\"]\\s*:\\s*(?:async\\s*)?\\([^;{}]*\\)\\s*=>)"
                     // 메서드 축약형. 인자에 괄호가 있으면 foo(1, function(r) { 같은 호출문이므로 제외한다.
                     + "|(?:\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\([^()]*\\)\\s*\\{)"
-    );
-    private static final Pattern INCLUDE_PATH = Pattern.compile(
-            "<%@\\s*include\\b[^>]*?\\bfile\\s*=\\s*(['\"])(.*?)\\1"
-                    + "|<jsp:(?:include|forward)\\b[^>]*?\\bpage\\s*=\\s*(['\"])(.*?)\\3"
     );
     /** 뒤에 객체 리터럴의 메서드 값이 오는지. */
     private static final Pattern METHOD_VALUE = Pattern.compile(
@@ -77,15 +68,19 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         PsiFile file = sourceElement.getContainingFile();
         if (file == null || file.getFileType() != JspLiteFileType.INSTANCE) return null;
 
-        String text = file.getText();
-        IncludePath include = includePathAt(text, offset);
-        if (include != null) {
-            PsiFile target = resolveInclude(file, include.path);
-            return target == null ? PsiElement.EMPTY_ARRAY : new PsiElement[]{target};
-        }
+        PsiFile linked = linkedFileAt(file, sourceElement, offset);
+        if (linked != null) return new PsiElement[]{linked};
 
+        // 주석을 지운 텍스트로 찾아야 주석 처리된 옛 함수로 이동하지 않는다.
+        String text = JspLiteStructure.of(file).textWithoutComments();
         Area area = areaAt(text, sourceElement, offset);
         if (area == Area.NONE) return null;
+        if (area == Area.JAVA || area == Area.IMPORT) {
+            VirtualFile javaClass = JspLiteJavaClasses.find(file, text, offset);
+            PsiFile target = javaClass == null ? null : PsiManager.getInstance(file.getProject()).findFile(javaClass);
+            if (target != null) return new PsiElement[]{target};
+            if (area == Area.IMPORT) return null;
+        }
         SymbolAtOffset symbol = symbolAt(text, offset);
         if (symbol == null || (area == Area.STRING && symbol.includeVariables())) return null;
 
@@ -98,18 +93,20 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         if (targetOffset >= 0) {
             return new PsiElement[]{new OffsetNavigationElement(file, targetOffset, symbol.lookupName())};
         }
-        if (area == Area.JAVA || area == Area.EL) return null;
-
-        PsiElement externalTarget = externalDeclaration(file, symbol.owner(), symbol.lookupName(), deadline);
+        boolean searchScripts = area == Area.SCRIPT || area == Area.STRING;
+        PsiElement externalTarget = externalDeclaration(file, symbol.owner(), symbol.lookupName(), searchScripts, deadline);
         return externalTarget == null ? null : new PsiElement[]{externalTarget};
     }
 
-    private enum Area { NONE, SCRIPT, STRING, JAVA, EL }
+    private enum Area { NONE, SCRIPT, STRING, JAVA, IMPORT, EL }
 
     /** 일반 텍스트나 태그에서 프로젝트 전체 JS를 뒤지지 않도록 심볼을 찾을 만한 위치인지 먼저 가린다. */
     private static Area areaAt(String text, PsiElement element, int offset) {
         IElementType type = PsiUtilCore.getElementType(element);
-        if (type == JspLiteTokenTypes.HTML_STRING) return isScriptAttribute(text, offset) ? Area.STRING : Area.NONE;
+        if (type == JspLiteTokenTypes.HTML_STRING) {
+            if (isInside(text, offset, "<%@", "%>")) return Area.IMPORT;
+            return isScriptAttribute(text, offset) ? Area.STRING : Area.NONE;
+        }
         if (type != JspLiteTokenTypes.STRING && type != JspLiteTokenTypes.FUNCTION && type != JspLiteTokenTypes.VARIABLE
                 && type != JspLiteTokenTypes.PARAMETER && type != JspLiteTokenTypes.PROPERTY && type != JspLiteTokenTypes.IDENTIFIER) {
             return Area.NONE;
@@ -158,36 +155,20 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         return text.length();
     }
 
-    private static @Nullable IncludePath includePathAt(String text, int offset) {
-        Matcher matcher = INCLUDE_PATH.matcher(text);
-        while (matcher.find() && matcher.start() <= offset) {
-            int group = matcher.group(2) != null ? 2 : 4;
-            if (offset < matcher.start(group) || offset > matcher.end(group)) continue;
-            String path = matcher.group(group);
-            // 경로 일부가 실행 시점에 정해지면 정적으로 찾을 수 없다.
-            return path.contains("<%") || path.contains("${") ? null : new IncludePath(path);
-        }
-        return null;
-    }
-
-    private static @Nullable PsiFile resolveInclude(PsiFile containingFile, String path) {
-        VirtualFile current = containingFile.getOriginalFile().getVirtualFile();
-        if (current == null) return null;
-
-        String normalized = stripQuery(path.trim().replace('\\', '/'));
-        if (normalized.isBlank()) return null;
-        String relative = stripLeadingSlashes(normalized);
+    /** include, forward, script src, link href 값 위라면 그 파일. */
+    private static @Nullable PsiFile linkedFileAt(PsiFile file, PsiElement element, int offset) {
+        VirtualFile current = JspLiteProjectFiles.virtualFile(file);
+        if (current == null || PsiUtilCore.getElementType(element) != JspLiteTokenTypes.HTML_STRING) return null;
+        JspLiteProjectFiles.Facts facts = JspLiteProjectFiles.factsOf(file);
         VirtualFile target = null;
-        if (normalized.startsWith("/")) {
-            target = findFromWebRoot(current, relative);
-        } else if (current.getParent() != null) {
-            target = current.getParent().findFileByRelativePath(normalized);
+        for (JspLiteProjectFiles.Link include : facts.includes()) {
+            // 경로 일부가 실행 시점에 정해지면 정적으로 찾을 수 없다.
+            if (include.contains(offset) && !include.dynamic()) target = JspLiteProjectFiles.resolve(file.getProject(), current, include.path());
         }
-        if (target == null) {
-            VirtualFile root = ProjectUtil.guessProjectDir(containingFile.getProject());
-            target = root == null ? null : root.findFileByRelativePath(relative);
+        for (JspLiteProjectFiles.Link resource : facts.resources()) {
+            if (resource.contains(offset)) target = JspLiteProjectFiles.resolveResource(file.getProject(), current, resource.path());
         }
-        return target == null || target.isDirectory() ? null : PsiManager.getInstance(containingFile.getProject()).findFile(target);
+        return target == null || target.isDirectory() ? null : PsiManager.getInstance(file.getProject()).findFile(target);
     }
 
     private static @Nullable SymbolAtOffset symbolAt(String text, int offset) {
@@ -440,7 +421,12 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
 
     /** i가 문자열이나 주석의 시작이면 그 뒤의 첫 위치를, 아니면 i를 돌려준다. */
     private static int skipStringOrComment(String text, int i, int end) {
-        while (i < end) {
+        return skipStringOrComment(text, i, end, false);
+    }
+
+    private static int skipStringOrComment(String text, int i, int end, boolean single) {
+        int start = i;
+        while (i < end && !(single && i > start)) {
             char c = text.charAt(i);
             if (c == '"' || c == '\'' || c == '`') {
                 i++;
@@ -572,18 +558,20 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         return -1;
     }
 
-    private static @Nullable PsiElement externalDeclaration(PsiFile jspFile, String owner, String name, long deadline) {
-        List<VirtualFile> linked = scriptFiles(jspFile);
-        for (VirtualFile script : linked) {
+    private static @Nullable PsiElement externalDeclaration(PsiFile jspFile, String owner, String name, boolean searchScripts, long deadline) {
+        Set<VirtualFile> visited = new LinkedHashSet<>(JspLiteProjectFiles.includedFiles(jspFile));
+        if (searchScripts) visited.addAll(JspLiteProjectFiles.linkedScripts(jspFile));
+        for (VirtualFile linked : visited) {
             if (timedOut(deadline)) return null;
-            PsiElement target = declarationInFile(jspFile, script, owner, name, deadline);
+            PsiElement target = declarationInFile(jspFile, linked, owner, name, deadline);
             if (target != null) return target;
         }
+        if (!searchScripts || DumbService.isDumb(jspFile.getProject())) return null;
 
         for (VirtualFile script : indexedJavaScriptFiles(jspFile.getProject())) {
             if (timedOut(deadline)) return null;
             // 직접 연결하지 않은 압축 라이브러리는 이동 대상으로 의미가 없고 크기만 크다.
-            if (script.getName().endsWith(".min.js") || linked.contains(script)) continue;
+            if (script.getName().endsWith(".min.js") || visited.contains(script)) continue;
             PsiElement target = declarationInFile(jspFile, script, owner, name, deadline);
             if (target != null) return target;
         }
@@ -593,94 +581,34 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
     private static @Nullable PsiElement declarationInFile(PsiFile contextFile, VirtualFile script, String owner, String name, long deadline) {
         if (timedOut(deadline)) return null;
         // PSI를 만들지 않고 텍스트만 읽어서 후보가 아닌 파일을 빠르게 거른다.
-        Document document = FileDocumentManager.getInstance().getCachedDocument(script);
-        String text = document != null ? document.getText() : LoadTextUtil.loadText(script).toString();
+        String text = JspLiteProjectFiles.textOf(script);
         if (!text.contains(name)) return null;
         if (!owner.isBlank() && !text.contains(owner.substring(owner.lastIndexOf('.') + 1).strip())) return null;
+        text = script.getName().endsWith(".js") ? withoutScriptComments(text) : JspLiteStructure.of(text).textWithoutComments();
         int offset = declarationOffset(text, owner, name, -1, true, deadline);
         if (offset < 0) return null;
         PsiFile scriptPsi = PsiManager.getInstance(contextFile.getProject()).findFile(script);
         return scriptPsi == null ? null : new OffsetNavigationElement(scriptPsi, offset, name);
     }
 
-    private static List<VirtualFile> scriptFiles(PsiFile jspFile) {
-        List<VirtualFile> files = new ArrayList<>();
-        VirtualFile current = jspFile.getVirtualFile();
-        if (current == null) return files;
-
-        Matcher matcher = SCRIPT_SRC.matcher(jspFile.getText());
-        while (matcher.find()) {
-            String src = normalizeScriptSrc(matcher.group(2));
-            if (src.isBlank() || isExternalUrl(src) || !src.endsWith(".js")) continue;
-            VirtualFile file = resolveScriptFile(jspFile, current, src);
-            if (file != null && !file.isDirectory() && !files.contains(file)) {
-                files.add(file);
+    /** 위치는 그대로 두고 JS 주석을 공백으로 바꾼다. */
+    private static String withoutScriptComments(String text) {
+        StringBuilder result = new StringBuilder(text);
+        int i = 0;
+        while (i < text.length()) {
+            int next = skipStringOrComment(text, i, text.length(), true);
+            if (next == i) {
+                i++;
+                continue;
             }
-        }
-        return files;
-    }
-
-    private static String normalizeScriptSrc(String src) {
-        String normalized = src.replace('\\', '/').replaceAll("\\$\\{[^}]+}", "");
-        return stripLeadingSlashes(stripQuery(normalized));
-    }
-
-    private static String stripQuery(String path) {
-        int query = path.indexOf('?');
-        if (query >= 0) path = path.substring(0, query);
-        int hash = path.indexOf('#');
-        return hash >= 0 ? path.substring(0, hash) : path;
-    }
-
-    private static String stripLeadingSlashes(String path) {
-        int start = 0;
-        while (start < path.length() && path.charAt(start) == '/') start++;
-        return path.substring(start);
-    }
-
-    private static boolean isExternalUrl(String src) {
-        String lower = src.toLowerCase();
-        return lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("//");
-    }
-
-    private static @Nullable VirtualFile resolveScriptFile(PsiFile jspFile, VirtualFile current, String path) {
-        VirtualFile target = null;
-        if (current.getParent() != null) {
-            target = current.getParent().findFileByRelativePath(path);
-        }
-        if (target == null) {
-            target = findFromWebRoot(current, path);
-        }
-        if (target == null) {
-            VirtualFile root = ProjectUtil.guessProjectDir(jspFile.getProject());
-            target = root == null ? null : root.findFileByRelativePath(path);
-        }
-        if (target == null) {
-            target = findIndexedBySuffix(jspFile.getProject(), path);
-        }
-        return target;
-    }
-
-    private static @Nullable VirtualFile findFromWebRoot(VirtualFile current, String relativePath) {
-        VirtualFile cursor = current.isDirectory() ? current : current.getParent();
-        while (cursor != null) {
-            String name = cursor.getName();
-            if ("webapp".equals(name) || "WebContent".equals(name) || "web".equals(name)) {
-                VirtualFile target = cursor.findFileByRelativePath(relativePath);
-                if (target != null) return target;
+            if (text.charAt(i) == '/') {
+                for (int j = i; j < next; j++) {
+                    if (text.charAt(j) != '\n' && text.charAt(j) != '\r') result.setCharAt(j, ' ');
+                }
             }
-            cursor = cursor.getParent();
+            i = next;
         }
-        return null;
-    }
-
-    private static @Nullable VirtualFile findIndexedBySuffix(Project project, String suffix) {
-        String fileName = suffix.substring(suffix.lastIndexOf('/') + 1);
-        for (VirtualFile file : FilenameIndex.getVirtualFilesByName(fileName, GlobalSearchScope.projectScope(project))) {
-            String path = file.getPath().replace('\\', '/');
-            if (path.endsWith("/" + suffix) || path.endsWith(fileName)) return file;
-        }
-        return null;
+        return result.toString();
     }
 
     private static Collection<VirtualFile> indexedJavaScriptFiles(Project project) {
@@ -739,14 +667,6 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
 
     private static boolean isJsNamePart(char c) {
         return Character.isLetterOrDigit(c) || c == '_' || c == '$';
-    }
-
-    private static final class IncludePath {
-        private final String path;
-
-        private IncludePath(String path) {
-            this.path = path;
-        }
     }
 
     private static final class NameAtOffset {

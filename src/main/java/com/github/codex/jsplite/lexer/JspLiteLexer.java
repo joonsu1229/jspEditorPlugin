@@ -202,7 +202,7 @@ public final class JspLiteLexer extends LexerBase {
                 return;
             case EL:
                 if (charAt(tokenStart) == '}' && closesElBrace(tokenStart)) {
-                    tokenType = JspLiteTokenTypes.OPERATOR;
+                    tokenType = JspLiteTokenTypes.RBRACE;
                     tokenEnd = tokenStart + 1;
                     return;
                 }
@@ -372,7 +372,7 @@ public final class JspLiteLexer extends LexerBase {
             tokenType = CODE_KEYWORDS.contains(word) && previousNonWhitespace(tokenStart) != '.' ? JspLiteTokenTypes.KEYWORD : classifyCodeIdentifier(tokenStart, tokenEnd);
             return;
         }
-        tokenType = JspLiteTokenTypes.OPERATOR;
+        tokenType = operatorType(c);
         tokenEnd = Math.min(tokenStart + 1, boundary);
     }
 
@@ -392,6 +392,13 @@ public final class JspLiteLexer extends LexerBase {
             } else {
                 state = TOP_TEXT;
             }
+            return;
+        }
+        if (c == '<' && isPrefixedTagStart(tokenStart)) {
+            // <option <c:if test="${a}">selected</c:if>> 처럼 태그 안에 바로 들어 있는 커스텀 태그
+            tokenType = JspLiteTokenTypes.HTML_TAG;
+            tokenEnd = tokenStart + 1;
+            state |= NESTED_TAG;
             return;
         }
         if (c == '<' && looksLikeTagStart(tokenStart)) {
@@ -527,7 +534,7 @@ public final class JspLiteLexer extends LexerBase {
             state = STYLE;
             return;
         }
-        tokenType = JspLiteTokenTypes.OPERATOR;
+        tokenType = operatorType(c);
         tokenEnd = tokenStart + 1;
         state = STYLE;
     }
@@ -571,8 +578,27 @@ public final class JspLiteLexer extends LexerBase {
             tokenType = keywords.contains(word) && previousNonWhitespace(tokenStart) != '.' ? JspLiteTokenTypes.KEYWORD : classifyCodeIdentifier(tokenStart, tokenEnd);
             return;
         }
-        tokenType = JspLiteTokenTypes.OPERATOR;
+        tokenType = operatorType(c);
         tokenEnd = tokenStart + 1;
+    }
+
+    private static IElementType operatorType(char c) {
+        switch (c) {
+            case '{':
+                return JspLiteTokenTypes.LBRACE;
+            case '}':
+                return JspLiteTokenTypes.RBRACE;
+            case '(':
+                return JspLiteTokenTypes.LPAREN;
+            case ')':
+                return JspLiteTokenTypes.RPAREN;
+            case '[':
+                return JspLiteTokenTypes.LBRACKET;
+            case ']':
+                return JspLiteTokenTypes.RBRACKET;
+            default:
+                return JspLiteTokenTypes.OPERATOR;
+        }
     }
 
     private IElementType classifyCodeIdentifier(int from, int to) {

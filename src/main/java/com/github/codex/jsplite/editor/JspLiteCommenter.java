@@ -11,12 +11,18 @@ import com.intellij.openapi.util.TextRange;
 import com.intellij.psi.PsiFile;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.regex.Pattern;
+
 public final class JspLiteCommenter implements Commenter, SelfManagingCommenter<JspLiteCommenter.CommentingState> {
     private static final String CODE_LINE_PREFIX = "//";
     private static final String CODE_BLOCK_PREFIX = "/*";
     private static final String CODE_BLOCK_SUFFIX = "*/";
     private static final String HTML_BLOCK_PREFIX = "<!--";
     private static final String HTML_BLOCK_SUFFIX = "-->";
+    private static final String JSP_BLOCK_PREFIX = "<%--";
+    private static final String JSP_BLOCK_SUFFIX = "--%>";
+    private static final Pattern JSP_CODE = Pattern.compile("<%|[$#]\\{|</?[A-Za-z_]\\w*:[A-Za-z_]");
+    private static final Pattern JSP_TAG_START = Pattern.compile("^(?:<%|</?[A-Za-z_]\\w*:[A-Za-z_])");
 
     @Override
     public @Nullable String getLineCommentPrefix() {
@@ -35,105 +41,110 @@ public final class JspLiteCommenter implements Commenter, SelfManagingCommenter<
 
     @Override
     public @Nullable String getCommentedBlockCommentPrefix() {
-        return "<%--";
+        return JSP_BLOCK_PREFIX;
     }
 
     @Override
     public @Nullable String getCommentedBlockCommentSuffix() {
-        return "--%>";
+        return JSP_BLOCK_SUFFIX;
     }
 
     @Override
     public CommentingState createLineCommentingState(int startLine, int endLine, Document document, PsiFile file) {
         int[] offsets = new int[endLine - startLine + 1];
         for (int i = 0; i < offsets.length; i++) offsets[i] = document.getLineStartOffset(startLine + i);
-        return new CommentingState(startLine, contextsAt(document.getCharsSequence(), offsets));
+        Context[] contexts = contextsAt(document.getCharsSequence(), offsets);
+        Style[] styles = new Style[offsets.length];
+        for (int i = 0; i < styles.length; i++) {
+            String line = document.getText(TextRange.create(offsets[i], document.getLineEndOffset(startLine + i)));
+            styles[i] = lineStyle(contexts[i], line.trim());
+        }
+        return new CommentingState(startLine, styles);
     }
 
     @Override
     public CommentingState createBlockCommentingState(int selectionStart, int selectionEnd, Document document, PsiFile file) {
-        return new CommentingState(0, contextsAt(document.getCharsSequence(), selectionStart));
+        String selection = document.getText(TextRange.create(selectionStart, Math.max(selectionStart, selectionEnd))).trim();
+        Context context = contextsAt(document.getCharsSequence(), selectionStart)[0];
+        return new CommentingState(0, new Style[]{context == Context.HTML ? markupStyle(selection) : Style.CODE_BLOCK});
     }
 
     @Override
     public void commentLine(int line, int offset, Document document, CommentingState state) {
-        String suffix = lineSuffix(state.at(line));
-        if (!suffix.isEmpty()) document.insertString(document.getLineEndOffset(line), suffix);
-        document.insertString(offset, linePrefix(state.at(line)));
+        Style style = state.at(line);
+        if (!style.suffix.isEmpty()) document.insertString(document.getLineEndOffset(line), style.suffix);
+        document.insertString(offset, style.prefix);
     }
 
     @Override
     public void uncommentLine(int line, int offset, Document document, CommentingState state) {
         if (!isLineCommented(line, offset, document, state)) return;
+        Style style = state.at(line);
         int lineEnd = document.getLineEndOffset(line);
-        document.deleteString(lineEnd - lineSuffix(state.at(line)).length(), lineEnd);
-        document.deleteString(offset, offset + linePrefix(state.at(line)).length());
+        int suffixStart = trimmedEnd(document, offset, lineEnd) - style.suffix.length();
+        document.deleteString(suffixStart, suffixStart + style.suffix.length());
+        document.deleteString(offset, offset + style.prefix.length());
     }
 
     @Override
     public boolean isLineCommented(int line, int offset, Document document, CommentingState state) {
-        String prefix = linePrefix(state.at(line));
-        String suffix = lineSuffix(state.at(line));
         int lineEnd = document.getLineEndOffset(line);
-        if (offset + prefix.length() + suffix.length() > lineEnd) return false;
-        String text = document.getText(TextRange.create(offset, lineEnd));
-        return text.startsWith(prefix) && text.endsWith(suffix);
+        return offset <= lineEnd && state.at(line).wraps(document.getText(TextRange.create(offset, lineEnd)).trim());
     }
 
     @Override
     public String getCommentPrefix(int line, Document document, CommentingState state) {
-        return linePrefix(state.at(line));
+        return state.at(line).prefix;
     }
 
     @Override
     public TextRange getBlockCommentRange(int selectionStart, int selectionEnd, Document document, CommentingState state) {
-        return SelfManagingCommenterUtil.getBlockCommentRange(
-                selectionStart,
-                selectionEnd,
-                document,
-                blockPrefix(state.at(0)),
-                blockSuffix(state.at(0))
-        );
+        Style style = state.at(0);
+        return SelfManagingCommenterUtil.getBlockCommentRange(selectionStart, selectionEnd, document, style.prefix, style.suffix);
     }
 
     @Override
     public String getBlockCommentPrefix(int selectionStart, Document document, CommentingState state) {
-        return blockPrefix(state.at(0));
+        return state.at(0).prefix;
     }
 
     @Override
     public String getBlockCommentSuffix(int selectionEnd, Document document, CommentingState state) {
-        return blockSuffix(state.at(0));
+        return state.at(0).suffix;
     }
 
     @Override
     public void uncommentBlockComment(int startOffset, int endOffset, Document document, CommentingState state) {
-        SelfManagingCommenterUtil.uncommentBlockComment(startOffset, endOffset, document, blockPrefix(state.at(0)), blockSuffix(state.at(0)));
+        Style style = state.at(0);
+        SelfManagingCommenterUtil.uncommentBlockComment(startOffset, endOffset, document, style.prefix, style.suffix);
     }
 
     @Override
     public TextRange insertBlockComment(int startOffset, int endOffset, Document document, CommentingState state) {
-        return SelfManagingCommenterUtil.insertBlockComment(startOffset, endOffset, document, blockPrefix(state.at(0)), blockSuffix(state.at(0)));
+        Style style = state.at(0);
+        return SelfManagingCommenterUtil.insertBlockComment(startOffset, endOffset, document, style.prefix, style.suffix);
     }
 
-    private static boolean hasLineComment(Context context) {
-        return context == Context.SCRIPT || context == Context.JAVA;
+    private static Style lineStyle(Context context, String line) {
+        if (context == Context.HTML) return markupStyle(line);
+        if (context == Context.JAVA) return Style.CODE_LINE;
+        // JS나 CSS 주석 안의 JSP 태그는 서버에서 그대로 실행되므로 JSP 주석을 쓴다.
+        if (Style.JSP.wraps(line) || JSP_TAG_START.matcher(line).find() && !line.contains(JSP_BLOCK_PREFIX)) return Style.JSP;
+        return context == Context.SCRIPT ? Style.CODE_LINE : Style.CODE_BLOCK;
     }
 
-    private static String linePrefix(Context context) {
-        return hasLineComment(context) ? CODE_LINE_PREFIX : blockPrefix(context);
+    /** HTML 주석은 안에 있는 JSP 코드의 실행을 막지 못하고 결과도 브라우저로 보내므로, JSP 코드가 있으면 JSP 주석을 쓴다. */
+    private static Style markupStyle(String text) {
+        if (Style.JSP.wraps(text)) return Style.JSP;
+        if (Style.HTML.wraps(text)) return Style.HTML;
+        // JSP 주석은 중첩할 수 없다.
+        return JSP_CODE.matcher(text).find() && !text.contains(JSP_BLOCK_PREFIX) ? Style.JSP : Style.HTML;
     }
 
-    private static String lineSuffix(Context context) {
-        return hasLineComment(context) ? "" : blockSuffix(context);
-    }
-
-    private static String blockPrefix(Context context) {
-        return context == Context.HTML ? HTML_BLOCK_PREFIX : CODE_BLOCK_PREFIX;
-    }
-
-    private static String blockSuffix(Context context) {
-        return context == Context.HTML ? HTML_BLOCK_SUFFIX : CODE_BLOCK_SUFFIX;
+    private static int trimmedEnd(Document document, int start, int end) {
+        CharSequence text = document.getCharsSequence();
+        while (end > start && Character.isWhitespace(text.charAt(end - 1))) end--;
+        return end;
     }
 
     /** 오름차순으로 정렬된 위치들의 언어를 렉서로 한 번에 구한다. */
@@ -152,17 +163,36 @@ public final class JspLiteCommenter implements Commenter, SelfManagingCommenter<
         return contexts;
     }
 
-    public static final class CommentingState extends CommenterDataHolder {
-        private final int startLine;
-        private final Context[] contexts;
+    private enum Style {
+        CODE_LINE(CODE_LINE_PREFIX, ""),
+        CODE_BLOCK(CODE_BLOCK_PREFIX, CODE_BLOCK_SUFFIX),
+        HTML(HTML_BLOCK_PREFIX, HTML_BLOCK_SUFFIX),
+        JSP(JSP_BLOCK_PREFIX, JSP_BLOCK_SUFFIX);
 
-        private CommentingState(int startLine, Context[] contexts) {
-            this.startLine = startLine;
-            this.contexts = contexts;
+        private final String prefix;
+        private final String suffix;
+
+        Style(String prefix, String suffix) {
+            this.prefix = prefix;
+            this.suffix = suffix;
         }
 
-        private Context at(int line) {
-            return contexts[Math.max(0, Math.min(line - startLine, contexts.length - 1))];
+        private boolean wraps(String text) {
+            return text.length() >= prefix.length() + suffix.length() && text.startsWith(prefix) && text.endsWith(suffix);
+        }
+    }
+
+    public static final class CommentingState extends CommenterDataHolder {
+        private final int startLine;
+        private final Style[] styles;
+
+        private CommentingState(int startLine, Style[] styles) {
+            this.startLine = startLine;
+            this.styles = styles;
+        }
+
+        private Style at(int line) {
+            return styles[Math.max(0, Math.min(line - startLine, styles.length - 1))];
         }
     }
 }

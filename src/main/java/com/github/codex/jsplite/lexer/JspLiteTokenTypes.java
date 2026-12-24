@@ -29,6 +29,12 @@ public interface JspLiteTokenTypes {
     IElementType NUMBER = new JspLiteTokenType("NUMBER");
     IElementType STRING = new JspLiteTokenType("STRING");
     IElementType OPERATOR = new JspLiteTokenType("OPERATOR");
+    IElementType LBRACE = new JspLiteTokenType("LBRACE");
+    IElementType RBRACE = new JspLiteTokenType("RBRACE");
+    IElementType LPAREN = new JspLiteTokenType("LPAREN");
+    IElementType RPAREN = new JspLiteTokenType("RPAREN");
+    IElementType LBRACKET = new JspLiteTokenType("LBRACKET");
+    IElementType RBRACKET = new JspLiteTokenType("RBRACKET");
     IElementType CODE_COMMENT = new JspLiteTokenType("CODE_COMMENT");
     IElementType BAD_CHARACTER = TokenType.BAD_CHARACTER;
 }

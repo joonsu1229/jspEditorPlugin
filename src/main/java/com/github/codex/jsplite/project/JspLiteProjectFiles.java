@@ -1,0 +1,312 @@
+package com.github.codex.jsplite.project;
+
+import com.github.codex.jsplite.structure.JspLiteStructure;
+import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.fileEditor.impl.LoadTextUtil;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.project.DumbService;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.project.ProjectUtil;
+import com.intellij.openapi.util.Key;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.psi.PsiFile;
+import com.intellij.psi.search.FilenameIndex;
+import com.intellij.psi.search.GlobalSearchScope;
+import com.intellij.psi.util.CachedValueProvider;
+import com.intellij.psi.util.CachedValuesManager;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** JSP가 가리키는 다른 파일(include, script, taglib)을 찾는다. */
+public final class JspLiteProjectFiles {
+    private static final int MAX_INCLUDED_FILES = 50;
+    private static final Pattern INCLUDE = Pattern.compile(
+            "<%@\\s*include\\b[^>]*?\\bfile\\s*=\\s*(['\"])(.*?)\\1"
+                    + "|<jsp:(?:include|forward)\\b[^>]*?\\bpage\\s*=\\s*(['\"])(.*?)\\3"
+    );
+    private static final Pattern RESOURCE = Pattern.compile(
+            "<script\\b[^>]*?\\bsrc\\s*=\\s*(['\"])(.*?)\\1|<link\\b[^>]*?\\bhref\\s*=\\s*(['\"])(.*?)\\3",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern DIRECTIVE = Pattern.compile("<%@\\s*(taglib|page)\\b(.*?)%>", Pattern.DOTALL);
+    private static final Pattern ATTRIBUTE = Pattern.compile("([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')");
+    private static final Pattern DYNAMIC_PART = Pattern.compile("[$#]\\{[^}]*}|<%.*?%>|<c:url\\b.*?/>", Pattern.DOTALL);
+    private static final Key<Facts> FACTS = Key.create("jsp.lite.facts");
+
+    private JspLiteProjectFiles() {
+    }
+
+    /** 파일 한 개에서 뽑은 연결 정보. */
+    public static final class Facts {
+        private final long stamp;
+        private final List<Link> includes = new ArrayList<>();
+        private final List<Link> resources = new ArrayList<>();
+        private final List<Taglib> taglibs = new ArrayList<>();
+        private final List<String> imports = new ArrayList<>();
+
+        private Facts(long stamp) {
+            this.stamp = stamp;
+        }
+
+        public List<Link> includes() {
+            return includes;
+        }
+
+        public List<Link> resources() {
+            return resources;
+        }
+    }
+
+    /** 경로와 그 값이 놓인 위치. */
+    public static final class Link {
+        private final String path;
+        private final int start;
+        private final int end;
+
+        private Link(String path, int start, int end) {
+            this.path = path;
+            this.start = start;
+            this.end = end;
+        }
+
+        public String path() {
+            return path;
+        }
+
+        public boolean contains(int offset) {
+            return offset >= start && offset <= end;
+        }
+
+        /** 경로 일부가 실행 시점에 정해지는지. */
+        public boolean dynamic() {
+            return DYNAMIC_PART.matcher(path).find();
+        }
+    }
+
+    public static final class Taglib {
+        private final String prefix;
+        private final String uri;
+        private final String tagdir;
+
+        private Taglib(String prefix, String uri, String tagdir) {
+            this.prefix = prefix;
+            this.uri = uri;
+            this.tagdir = tagdir;
+        }
+
+        public String prefix() {
+            return prefix;
+        }
+
+        public String uri() {
+            return uri;
+        }
+
+        public String tagdir() {
+            return tagdir;
+        }
+    }
+
+    public static @NotNull Facts factsOf(@NotNull PsiFile file) {
+        return CachedValuesManager.getCachedValue(file, () ->
+                CachedValueProvider.Result.create(parse(JspLiteStructure.of(file).textWithoutComments(), 0), file));
+    }
+
+    private static @NotNull Facts factsOf(@NotNull VirtualFile file) {
+        Document document = FileDocumentManager.getInstance().getCachedDocument(file);
+        long stamp = document != null ? document.getModificationStamp() : file.getModificationStamp();
+        Facts cached = file.getUserData(FACTS);
+        if (cached != null && cached.stamp == stamp) return cached;
+        Facts facts = parse(JspLiteStructure.of(textOf(file)).textWithoutComments(), stamp);
+        file.putUserData(FACTS, facts);
+        return facts;
+    }
+
+    private static Facts parse(String text, long stamp) {
+        Facts facts = new Facts(stamp);
+        collectLinks(INCLUDE, text, facts.includes);
+        collectLinks(RESOURCE, text, facts.resources);
+        Matcher directive = DIRECTIVE.matcher(text);
+        while (directive.find()) {
+            Map<String, String> attributes = attributes(directive.group(2));
+            if ("taglib".equals(directive.group(1))) {
+                String prefix = attributes.getOrDefault("prefix", "");
+                if (!prefix.isBlank()) {
+                    facts.taglibs.add(new Taglib(prefix, attributes.getOrDefault("uri", ""), attributes.getOrDefault("tagdir", "")));
+                }
+            } else {
+                for (String name : attributes.getOrDefault("import", "").split("[,;]")) {
+                    if (!name.isBlank()) facts.imports.add(name.trim());
+                }
+            }
+        }
+        return facts;
+    }
+
+    private static void collectLinks(Pattern pattern, String text, List<Link> links) {
+        Matcher matcher = pattern.matcher(text);
+        while (matcher.find()) {
+            int group = matcher.group(2) != null ? 2 : 4;
+            links.add(new Link(matcher.group(group), matcher.start(group), matcher.end(group)));
+        }
+    }
+
+    public static @NotNull Map<String, String> attributes(@NotNull String text) {
+        Map<String, String> attributes = new LinkedHashMap<>();
+        Matcher matcher = ATTRIBUTE.matcher(text);
+        while (matcher.find()) {
+            // page 지시어의 import는 여러 번 쓸 수 있다.
+            attributes.merge(matcher.group(1), matcher.group(2) != null ? matcher.group(2) : matcher.group(3), (a, b) -> a + "," + b);
+        }
+        return attributes;
+    }
+
+    /** include를 따라가며 모은 파일들. 자기 자신은 빠진다. */
+    public static @NotNull List<VirtualFile> includedFiles(@NotNull PsiFile file) {
+        VirtualFile root = virtualFile(file);
+        if (root == null) return List.of();
+        Project project = file.getProject();
+        Set<VirtualFile> visited = new LinkedHashSet<>();
+        visited.add(root);
+        Deque<VirtualFile> queue = new ArrayDeque<>();
+        addIncludes(project, root, factsOf(file), visited, queue);
+        while (!queue.isEmpty() && visited.size() <= MAX_INCLUDED_FILES) {
+            ProgressManager.checkCanceled();
+            VirtualFile next = queue.poll();
+            addIncludes(project, next, factsOf(next), visited, queue);
+        }
+        visited.remove(root);
+        return new ArrayList<>(visited);
+    }
+
+    private static void addIncludes(Project project, VirtualFile from, Facts facts, Set<VirtualFile> visited, Deque<VirtualFile> queue) {
+        for (Link include : facts.includes) {
+            if (include.dynamic()) continue;
+            VirtualFile target = resolve(project, from, include.path);
+            if (target != null && !target.isDirectory() && visited.add(target)) queue.add(target);
+        }
+    }
+
+    /** 현재 파일과 include된 파일(공통 taglibs.jsp 등)에 선언된 taglib. */
+    public static @NotNull Collection<Taglib> taglibs(@NotNull PsiFile file) {
+        Map<String, Taglib> result = new LinkedHashMap<>();
+        for (Taglib taglib : factsOf(file).taglibs) result.putIfAbsent(taglib.prefix, taglib);
+        for (VirtualFile included : includedFiles(file)) {
+            for (Taglib taglib : factsOf(included).taglibs) result.putIfAbsent(taglib.prefix, taglib);
+        }
+        return result.values();
+    }
+
+    public static @NotNull Set<String> imports(@NotNull PsiFile file) {
+        Set<String> result = new LinkedHashSet<>(factsOf(file).imports);
+        for (VirtualFile included : includedFiles(file)) result.addAll(factsOf(included).imports);
+        return result;
+    }
+
+    /** 현재 파일과 include된 파일이 불러오는 .js 파일. */
+    public static @NotNull Set<VirtualFile> linkedScripts(@NotNull PsiFile file) {
+        Set<VirtualFile> result = new LinkedHashSet<>();
+        VirtualFile root = virtualFile(file);
+        if (root == null) return result;
+        collectScripts(file.getProject(), root, factsOf(file), result);
+        for (VirtualFile included : includedFiles(file)) collectScripts(file.getProject(), included, factsOf(included), result);
+        return result;
+    }
+
+    private static void collectScripts(Project project, VirtualFile from, Facts facts, Set<VirtualFile> result) {
+        for (Link link : facts.resources) {
+            VirtualFile target = resolveResource(project, from, link.path);
+            if (target != null && target.getName().endsWith(".js")) result.add(target);
+        }
+    }
+
+    /** ${ctx}/js/a.js 처럼 앞부분이 동적인 경로는 그 부분을 떼고 웹 루트에서 찾는다. */
+    public static @Nullable VirtualFile resolveResource(@NotNull Project project, @NotNull VirtualFile from, @NotNull String path) {
+        String lower = path.trim().toLowerCase();
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("//")) return null;
+        String normalized = staticPart(path);
+        if (normalized.isBlank()) return null;
+        VirtualFile target = resolve(project, from, normalized);
+        if (target == null && normalized.startsWith("/")) {
+            // 컨텍스트 경로가 문자열로 박혀 있으면(/app/js/a.js) 첫 폴더를 떼고 다시 찾는다.
+            int second = normalized.indexOf('/', 1);
+            if (second > 0) target = resolve(project, from, normalized.substring(second));
+        }
+        if (target == null && !DumbService.isDumb(project)) {
+            // 웹 루트 폴더 이름이 다르거나 다른 모듈에 있는 파일
+            String suffix = "/" + stripLeadingSlashes(stripQuery(normalized));
+            String name = suffix.substring(suffix.lastIndexOf('/') + 1);
+            for (VirtualFile file : FilenameIndex.getVirtualFilesByName(name, GlobalSearchScope.projectScope(project))) {
+                if (file.getPath().endsWith(suffix)) return file;
+            }
+        }
+        return target == null || target.isDirectory() ? null : target;
+    }
+
+    public static @NotNull String staticPart(@NotNull String path) {
+        return DYNAMIC_PART.matcher(path).replaceAll("").trim();
+    }
+
+    /** 상대 경로는 현재 파일, "/"로 시작하면 웹 루트 기준. 없으면 프로젝트 루트에서 찾는다. */
+    public static @Nullable VirtualFile resolve(@NotNull Project project, @NotNull VirtualFile from, @NotNull String path) {
+        String normalized = stripQuery(path.trim().replace('\\', '/'));
+        if (normalized.isBlank()) return null;
+        String relative = stripLeadingSlashes(normalized);
+        if (normalized.startsWith("/")) {
+            for (VirtualFile root : webRoots(from)) {
+                VirtualFile target = root.findFileByRelativePath(relative);
+                if (target != null) return target;
+            }
+        } else if (from.getParent() != null) {
+            VirtualFile target = from.getParent().findFileByRelativePath(normalized);
+            if (target != null) return target;
+        }
+        VirtualFile projectDir = ProjectUtil.guessProjectDir(project);
+        return projectDir == null ? null : projectDir.findFileByRelativePath(relative);
+    }
+
+    public static @NotNull List<VirtualFile> webRoots(@NotNull VirtualFile from) {
+        List<VirtualFile> roots = new ArrayList<>();
+        for (VirtualFile cursor = from.getParent(); cursor != null; cursor = cursor.getParent()) {
+            String name = cursor.getName();
+            if ("webapp".equals(name) || "WebContent".equals(name) || "web".equals(name)) roots.add(cursor);
+        }
+        return roots;
+    }
+
+    public static @Nullable VirtualFile virtualFile(@NotNull PsiFile file) {
+        return file.getOriginalFile().getVirtualFile();
+    }
+
+    /** PSI를 만들지 않고 텍스트만 읽는다. 열려 있는 파일은 저장 전 내용을 쓴다. */
+    public static @NotNull String textOf(@NotNull VirtualFile file) {
+        Document document = FileDocumentManager.getInstance().getCachedDocument(file);
+        return document != null ? document.getText() : LoadTextUtil.loadText(file).toString();
+    }
+
+    private static String stripQuery(String path) {
+        int query = path.indexOf('?');
+        if (query >= 0) path = path.substring(0, query);
+        int hash = path.indexOf('#');
+        return hash >= 0 ? path.substring(0, hash) : path;
+    }
+
+    private static String stripLeadingSlashes(String path) {
+        int start = 0;
+        while (start < path.length() && path.charAt(start) == '/') start++;
+        return path.substring(start);
+    }
+}

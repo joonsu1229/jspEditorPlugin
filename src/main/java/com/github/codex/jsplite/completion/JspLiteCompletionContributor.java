@@ -1,16 +1,19 @@
 package com.github.codex.jsplite.completion;
 
 import com.github.codex.jsplite.JspLiteFileType;
+import com.github.codex.jsplite.project.JspLiteProjectFiles;
+import com.github.codex.jsplite.project.JspLiteTagLibrary;
+import com.intellij.codeInsight.AutoPopupController;
 import com.intellij.codeInsight.completion.CompletionContributor;
 import com.intellij.codeInsight.completion.CompletionParameters;
 import com.intellij.codeInsight.completion.CompletionResultSet;
 import com.intellij.codeInsight.lookup.LookupElementBuilder;
 import com.intellij.icons.AllIcons;
 import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.psi.PsiFile;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -18,9 +21,15 @@ import java.util.regex.Pattern;
 
 public final class JspLiteCompletionContributor extends CompletionContributor {
     private static final int CONTEXT_LIMIT = 180;
-    private static final int TAGLIB_SCAN_LIMIT = 64_000;
     private static final Pattern DIRECTIVE_START = Pattern.compile("<%@\\s*\\w*$");
     private static final Pattern TAG_START = Pattern.compile("<(/?)([\\w:-]*)$");
+    private static final Pattern OPEN_TAG = Pattern.compile("<([\\w-]+:[\\w.-]+)\\s(?:[^<>\"']|\"[^\"]*\"|'[^']*')*$");
+    private static final Pattern PATH_VALUE = Pattern.compile(
+            "(?:<%@\\s*(include)\\b[^>]*?\\bfile|<jsp:(include|forward)\\b[^>]*?\\bpage|<(script)\\b[^>]*?\\bsrc|<(link)\\b[^>]*?\\bhref)"
+                    + "\\s*=\\s*([\"'])((?:(?!\\5)[^<>]|<%.*?%>)*)$",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern EL_FUNCTION = Pattern.compile("(\\w+):\\w*$");
     private static final Pattern SNIPPET_START = Pattern.compile("(?:<%?[=!-]*|\\$\\{?)$");
 
     private static final List<String> DIRECTIVES = List.of(
@@ -30,18 +39,6 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
             "<%@ taglib prefix=\"fmt\" uri=\"http://java.sun.com/jsp/jstl/fmt\" %>",
             "<%@ taglib prefix=\"fn\" uri=\"http://java.sun.com/jsp/jstl/functions\" %>"
     );
-
-    private static final List<String> JSTL_CORE = List.of(
-            "c:out", "c:set", "c:remove", "c:catch", "c:if", "c:choose", "c:when", "c:otherwise",
-            "c:forEach", "c:forTokens", "c:import", "c:url", "c:param", "c:redirect"
-    );
-
-    private static final List<String> JSTL_FMT = List.of(
-            "fmt:formatNumber", "fmt:parseNumber", "fmt:formatDate", "fmt:parseDate", "fmt:bundle",
-            "fmt:setBundle", "fmt:message", "fmt:param", "fmt:setLocale", "fmt:setTimeZone", "fmt:timeZone"
-    );
-
-    private static final List<String> JSP_TAGS = List.of("jsp:include", "jsp:forward", "jsp:param");
 
     private static final List<String> EL_OBJECTS = List.of(
             "pageContext", "pageScope", "requestScope", "sessionScope", "applicationScope",
@@ -71,6 +68,15 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
         int offset = Math.max(0, Math.min(parameters.getOffset(), text.length()));
         String before = text.subSequence(Math.max(0, offset - CONTEXT_LIMIT), offset).toString();
 
+        Matcher path = PATH_VALUE.matcher(before);
+        if (path.find()) {
+            if (!insideEl(path.group(6))) {
+                addPaths(result, parameters.getOriginalFile(), path);
+                result.stopHere();
+                return;
+            }
+        }
+
         Matcher directive = DIRECTIVE_START.matcher(before);
         if (directive.find()) {
             addAll(result.withPrefixMatcher(directive.group()), DIRECTIVES, "JSP directive");
@@ -81,6 +87,7 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
         }
 
         if (insideEl(before)) {
+            addFunctions(result, parameters.getOriginalFile(), before);
             addAll(result, EL_OBJECTS, "EL implicit object");
             addAll(result, List.of("empty", "not", "and", "or", "eq", "ne", "lt", "le", "gt", "ge"), "EL operator");
             return;
@@ -91,11 +98,19 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
             boolean closing = !tagStart.group(1).isEmpty();
             // 기본 접두어는 ':' 뒤만 잡으므로 "c:fo" 전체를 접두어로 지정해야 "c:c:forEach"처럼 중복되지 않는다.
             CompletionResultSet tagResult = result.withPrefixMatcher(tagStart.group(2));
-            for (String tag : visibleTags(text, before)) {
-                addTag(tagResult, tag, closing ? "" : commonTail(tag));
-            }
+            boolean nameOnly = followedByTagContent(text, offset);
+            JspLiteTagLibrary.visibleIn(parameters.getOriginalFile()).forEach((prefix, library) -> library.tags().forEach((name, tag) ->
+                    addTag(tagResult, prefix + ":" + name, tag, closing, nameOnly)));
         }
 
+        Matcher openTag = OPEN_TAG.matcher(before);
+        if (openTag.find()) {
+            JspLiteTagLibrary.Tag tag = tagNamed(parameters.getOriginalFile(), openTag.group(1));
+            if (tag != null) {
+                addAll(result, tag.attributes(), openTag.group(1));
+                return;
+            }
+        }
         if (insideTag(before)) {
             addAll(result, ATTRIBUTES, "Attribute");
         }
@@ -116,10 +131,37 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
         }
     }
 
-    private static void addTag(CompletionResultSet result, String tag, String attribute) {
-        String insert = attribute.isBlank() ? tag + ">" : tag + " " + attribute + "=\"\">";
-        int caret = attribute.isBlank() ? insert.length() : insert.length() - 2;
-        result.addElement(LookupElementBuilder.create(tag)
+    /** 이미 완성된 태그의 이름을 고치는 중이면 뒤에 속성이나 '>'가 남아 있다. */
+    private static boolean followedByTagContent(CharSequence text, int offset) {
+        for (int i = offset; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n' || c == '\r' || c == '<') return false;
+            if (c == '>' || c == '=') return true;
+        }
+        return false;
+    }
+
+    private static JspLiteTagLibrary.Tag tagNamed(PsiFile file, String name) {
+        int colon = name.indexOf(':');
+        JspLiteTagLibrary library = JspLiteTagLibrary.visibleIn(file).get(name.substring(0, colon));
+        return library == null ? null : library.tags().get(name.substring(colon + 1));
+    }
+
+    private static void addTag(CompletionResultSet result, String name, JspLiteTagLibrary.Tag tag, boolean closing, boolean nameOnly) {
+        String attribute = tag.mainAttribute().isEmpty() ? "" : " " + tag.mainAttribute() + "=\"\"";
+        String insert;
+        int caret;
+        if (nameOnly) {
+            insert = name;
+            caret = insert.length();
+        } else if (closing) {
+            insert = name + ">";
+            caret = insert.length();
+        } else {
+            insert = name + attribute + (tag.hasBody() ? "></" + name + ">" : "/>");
+            caret = !attribute.isEmpty() ? name.length() + attribute.length() - 1 : tag.hasBody() ? name.length() + 1 : insert.length();
+        }
+        result.addElement(LookupElementBuilder.create(name)
                 .withInsertHandler((context, item) -> {
                     context.getDocument().replaceString(context.getStartOffset(), context.getTailOffset(), insert);
                     context.getEditor().getCaretModel().moveToOffset(context.getStartOffset() + caret);
@@ -128,70 +170,50 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
                 .withIcon(AllIcons.Nodes.Tag));
     }
 
-    private static List<String> visibleTags(CharSequence text, String before) {
-        Set<String> tags = new LinkedHashSet<>(JSP_TAGS);
-        String prefix = currentTagPrefix(before);
-        DeclaredPrefixes prefixes = declaredPrefixes(text);
+    private static void addFunctions(CompletionResultSet result, PsiFile file, String before) {
+        Matcher typed = EL_FUNCTION.matcher(before);
+        CompletionResultSet functions = typed.find() ? result.withPrefixMatcher(typed.group()) : result;
+        JspLiteTagLibrary.visibleIn(file).forEach((prefix, library) -> {
+            for (String function : library.functions()) {
+                functions.addElement(LookupElementBuilder.create(prefix + ":" + function)
+                        .withInsertHandler((context, item) -> {
+                            context.getDocument().insertString(context.getTailOffset(), "()");
+                            context.getEditor().getCaretModel().moveToOffset(context.getTailOffset() - 1);
+                        })
+                        .withTypeText("EL function", true)
+                        .withIcon(AllIcons.Nodes.Function));
+            }
+        });
+    }
 
-        if (prefix.isEmpty() || prefixes.corePrefix.equals(prefix) || "c".equals(prefix)) {
-            addTags(tags, JSTL_CORE, prefixes.corePrefix);
+    /** 입력한 폴더 바로 아래만 읽으므로 프로젝트 크기와 관계없이 빠르다. */
+    private static void addPaths(CompletionResultSet result, PsiFile file, Matcher path) {
+        VirtualFile current = JspLiteProjectFiles.virtualFile(file);
+        if (current == null || current.getParent() == null) return;
+        String typed = path.group(6);
+        boolean dynamic = !JspLiteProjectFiles.staticPart(typed).equals(typed.trim());
+        String value = JspLiteProjectFiles.staticPart(typed);
+        int slash = value.lastIndexOf('/');
+        String folder = value.substring(0, slash + 1);
+        Set<String> extensions = path.group(3) != null ? Set.of("js") : path.group(4) != null ? Set.of("css")
+                : Set.of("jsp", "jspf", "html", "htm", "do");
+
+        List<VirtualFile> bases = folder.startsWith("/") || dynamic ? JspLiteProjectFiles.webRoots(current) : List.of(current.getParent());
+        CompletionResultSet names = result.withPrefixMatcher(value.substring(slash + 1));
+        for (VirtualFile base : bases) {
+            VirtualFile directory = base.findFileByRelativePath(folder.startsWith("/") ? folder.substring(1) : folder);
+            if (directory == null || !directory.isDirectory()) continue;
+            for (VirtualFile child : directory.getChildren()) {
+                String extension = child.getExtension();
+                if (child.isDirectory()) {
+                    names.addElement(LookupElementBuilder.create(child.getName() + "/").withIcon(AllIcons.Nodes.Folder)
+                            .withInsertHandler((context, item) -> AutoPopupController.getInstance(context.getProject())
+                                    .scheduleAutoPopup(context.getEditor())));
+                } else if (extension != null && extensions.contains(extension.toLowerCase()) && !child.equals(current)) {
+                    names.addElement(LookupElementBuilder.create(child.getName()).withIcon(child.getFileType().getIcon()));
+                }
+            }
         }
-        if (prefix.isEmpty() || prefixes.fmtPrefix.equals(prefix) || "fmt".equals(prefix)) {
-            addTags(tags, JSTL_FMT, prefixes.fmtPrefix);
-        }
-        return new ArrayList<>(tags);
-    }
-
-    private static void addTags(Set<String> tags, List<String> source, String prefix) {
-        for (String tag : source) {
-            int colon = tag.indexOf(':');
-            tags.add(colon < 0 ? tag : prefix + tag.substring(colon));
-        }
-    }
-
-    private static DeclaredPrefixes declaredPrefixes(CharSequence text) {
-        int length = Math.min(text.length(), TAGLIB_SCAN_LIMIT);
-        String head = text.subSequence(0, length).toString();
-        String core = declaredPrefix(head, "http://java.sun.com/jsp/jstl/core", "c");
-        if (core.equals("c")) core = declaredPrefix(head, "jakarta.tags.core", "c");
-        String fmt = declaredPrefix(head, "http://java.sun.com/jsp/jstl/fmt", "fmt");
-        if (fmt.equals("fmt")) fmt = declaredPrefix(head, "jakarta.tags.fmt", "fmt");
-        return new DeclaredPrefixes(core, fmt);
-    }
-
-    private static String declaredPrefix(String head, String uri, String prefix) {
-        int uriAt = head.indexOf(uri);
-        if (uriAt < 0) return prefix;
-        int directiveStart = head.lastIndexOf("<%@", uriAt);
-        int directiveEnd = head.indexOf("%>", uriAt);
-        if (directiveStart < 0 || directiveEnd < uriAt) return prefix;
-        String directive = head.substring(directiveStart, directiveEnd);
-        String declared = attributeValue(directive, "prefix");
-        return declared.isEmpty() ? prefix : declared;
-    }
-
-    private static String attributeValue(String text, String attribute) {
-        String needle = attribute + "=";
-        int at = text.indexOf(needle);
-        if (at < 0) return "";
-        int valueStart = at + needle.length();
-        if (valueStart >= text.length()) return "";
-        char quote = text.charAt(valueStart);
-        if (quote != '"' && quote != '\'') return "";
-        int valueEnd = text.indexOf(quote, valueStart + 1);
-        return valueEnd < 0 ? "" : text.substring(valueStart + 1, valueEnd);
-    }
-
-    private static String currentTagPrefix(String before) {
-        int open = before.lastIndexOf('<');
-        if (open < 0) return "";
-        int colon = before.indexOf(':', open);
-        if (colon < 0) return "";
-        for (int i = open + 1; i < colon; i++) {
-            char c = before.charAt(i);
-            if (!Character.isLetterOrDigit(c) && c != '_' && c != '-') return "";
-        }
-        return before.substring(open + 1, colon);
     }
 
     private static boolean insideEl(String before) {
@@ -204,25 +226,5 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
         int open = before.lastIndexOf('<');
         int close = before.lastIndexOf('>');
         return open > close;
-    }
-
-    private static String commonTail(String tag) {
-        if (tag.endsWith(":if") || tag.endsWith(":when")) return "test";
-        if (tag.endsWith(":forEach")) return "items";
-        if (tag.endsWith(":out")) return "value";
-        if (tag.endsWith(":set")) return "var";
-        if (tag.endsWith(":url")) return "value";
-        if (tag.endsWith(":message")) return "key";
-        return "";
-    }
-
-    private static final class DeclaredPrefixes {
-        private final String corePrefix;
-        private final String fmtPrefix;
-
-        private DeclaredPrefixes(String corePrefix, String fmtPrefix) {
-            this.corePrefix = corePrefix;
-            this.fmtPrefix = fmtPrefix;
-        }
     }
 }

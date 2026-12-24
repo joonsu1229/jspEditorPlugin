@@ -90,6 +90,25 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
         return result.toString();
     }
 
+    /** 토큰 묶음은 내부 최적화일 뿐이므로 분석 결과와 선택 동작에 드러나면 안 된다. */
+    public void testChunksAreInvisible() {
+        String text = "<c:if test=\"${a}\">\n<script>\nfunction save(a) { b(a, 1); }\n</script>\n</c:if>\n".repeat(200);
+        myFixture.configureByText("t.jsp", text);
+        assertTrue(myFixture.getFile().getNode().getChildren(null).length < 300);
+        var fromPsi = com.github.codex.jsplite.structure.JspLiteStructure.of(myFixture.getFile());
+        var fromText = com.github.codex.jsplite.structure.JspLiteStructure.of(text);
+        assertEquals(200, fromPsi.functions().size());
+        assertEquals(fromText.tags().size(), fromPsi.tags().size());
+        for (int i = 0; i < fromText.tags().size(); i++) assertEquals(fromText.tags().get(i).nameRange(), fromPsi.tags().get(i).nameRange());
+
+        myFixture.getEditor().getCaretModel().moveToOffset(text.indexOf("save", 2000) + 1);
+        PsiElement parent = myFixture.getFile().findElementAt(myFixture.getCaretOffset()).getParent();
+        for (int i = 0; i < 12; i++) {
+            myFixture.performEditorAction(IdeActions.ACTION_EDITOR_SELECT_WORD_AT_CARET);
+            assertFalse(parent.getText().equals(myFixture.getEditor().getSelectionModel().getSelectedText()));
+        }
+    }
+
     // ---- 주석 ----
 
     public void testLineCommentInScriptlet() {
@@ -114,11 +133,11 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
     // ---- 자동완성 ----
 
     public void testCompleteTagAfterPrefix() {
-        assertCompletion("<c:forE<caret>", "c:forEach", "<c:forEach items=\"<caret>\">");
+        assertCompletion("<c:forE<caret>", "c:forEach", "<c:forEach items=\"<caret>\"></c:forEach>");
     }
 
     public void testCompleteTagWithoutAttribute() {
-        assertCompletion("<c:cho<caret>", "c:choose", "<c:choose><caret>");
+        assertCompletion("<c:cho<caret>", "c:choose", "<c:choose><caret></c:choose>");
     }
 
     public void testCompleteClosingTag() {
@@ -132,6 +151,186 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
 
     public void testCompleteEl() {
         assertCompletion("${reqS<caret>}", "requestScope", "${requestScope<caret>}");
+    }
+
+    public void testCompleteBodylessTagAndRename() {
+        assertCompletion("<c:ou<caret>", "c:out", "<c:out value=\"<caret>\"/>");
+        assertCompletion("<c:i<caret> test=\"a\">", "c:if", "<c:if<caret> test=\"a\">");
+    }
+
+    public void testCompleteElFunction() {
+        assertCompletion("${fn:len<caret>}", "fn:length", "${fn:length(<caret>)}");
+    }
+
+    public void testCompletePaths() {
+        myFixture.addFileToProject("webapp/WEB-INF/inc/header.jsp", "x");
+        myFixture.addFileToProject("webapp/js/common.js", "x");
+        assertItems("webapp/p1.jsp", "<%@ include file=\"/WEB-INF/inc/<caret>\" %>", "header.jsp");
+        assertItems("webapp/p2.jsp", "<jsp:include page=\"WEB-INF/<caret>\"/>", "inc/");
+        assertItems("webapp/p3.jsp", "<script src=\"${ctx}/js/<caret>\"></script>", "common.js");
+        assertItems("webapp/p4.jsp", "<script src=\"<%=request.getContextPath()%>/js/<caret>\"></script>", "common.js");
+    }
+
+    public void testCompleteCustomTags() {
+        myFixture.addFileToProject("webapp/WEB-INF/my.tld", "<taglib><uri>http://my/tags</uri>"
+                + "<tag><name>box</name><tag-class>a.B</tag-class><body-content>empty</body-content>"
+                + "<attribute><name>color</name></attribute><attribute><name>size</name><required>true</required></attribute></tag>"
+                + "<function><name>join2</name></function></taglib>");
+        myFixture.addFileToProject("webapp/WEB-INF/tags/panel.tag", "<%@ tag body-content=\"scriptless\" %><%@ attribute name=\"title\" required=\"true\" %>");
+        myFixture.addFileToProject("webapp/inc/taglibs.jsp",
+                "<%@ taglib prefix=\"my\" uri=\"http://my/tags\" %><%@ taglib prefix=\"t\" tagdir=\"/WEB-INF/tags\" %>");
+        String include = "<%@ include file=\"/inc/taglibs.jsp\" %>\n";
+        assertItems("webapp/c1.jsp", include + "<my:<caret>", "my:box");
+        assertItems("webapp/c2.jsp", include + "<t:<caret>", "t:panel");
+        assertItems("webapp/c3.jsp", include + "<my:box <caret>", "color", "size");
+        assertItems("webapp/c4.jsp", include + "${my:<caret>}", "my:join2");
+    }
+
+    // ---- 0.1.8 이동 ----
+
+    public void testCommentedOutFunctionIsIgnored() {
+        assertGotoText("<script>\n// function save() {}\n/* function save() {} */\nfunction save(a) {}\nsa<caret>ve();\n</script>", "save(a)");
+        myFixture.addFileToProject("js/c.js", "// function old1() {}\nvar u = 'http://a'; function old1(b) {}");
+        ((com.intellij.pom.Navigatable) gotoTarget("t9.jsp", "<script>\nol<caret>d1();\n</script>")).navigate(true);
+        var editor = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(getProject()).getSelectedTextEditor();
+        assertTrue(editor.getDocument().getText().substring(editor.getCaretModel().getOffset()).startsWith("old1(b)"));
+    }
+
+    public void testGotoFunctionInIncludedJsp() {
+        myFixture.addFileToProject("webapp/inc/header.jsp", "<%@ include file=\"deep.jsp\" %>\n<script src=\"/js/lib.js\"></script>");
+        myFixture.addFileToProject("webapp/inc/deep.jsp", "<script>\nfunction common() {}\n</script><%! String esc(String a) { return a; } %>");
+        myFixture.addFileToProject("webapp/js/lib.js", "function fromLib() {}");
+        String include = "<%@ include file=\"/inc/header.jsp\" %>\n";
+        assertEquals("deep.jsp", gotoTarget("webapp/i1.jsp", include + "<script>\ncom<caret>mon();\n</script>").getContainingFile().getName());
+        assertEquals("lib.js", gotoTarget("webapp/i2.jsp", include + "<script>\nfrom<caret>Lib();\n</script>").getContainingFile().getName());
+        assertEquals("deep.jsp", gotoTarget("webapp/i3.jsp", include + "<%= es<caret>c(\"a\") %>").getContainingFile().getName());
+    }
+
+    public void testGotoScriptAndStylesheet() {
+        myFixture.addFileToProject("webapp/js/a.js", "x");
+        myFixture.addFileToProject("webapp/css/a.css", "x");
+        assertGotoFile("webapp/s1.jsp", "<script src=\"${ctx}/js/a<caret>.js?v=1\"></script>", "a.js");
+        assertGotoFile("webapp/s2.jsp", "<link rel=\"stylesheet\" href='<%=request.getContextPath()%>/css/a<caret>.css'>", "a.css");
+    }
+
+    public void testGotoJavaClass() {
+        myFixture.addFileToProject("src/com/a/UserDao.java", "package com.a; class UserDao {}");
+        myFixture.addFileToProject("src/com/b/UserDao.java", "package com.b; class UserDao {}");
+        for (String text : List.of("<%@ page import=\"java.util.*, com.b.UserDao\" %><% User<caret>Dao d = null; %>",
+                "<%@ page import=\"com.b.*\" %><% new User<caret>Dao(); %>", "<% com.b.User<caret>Dao d; %>",
+                "<%@ page import=\"com.b.User<caret>Dao\" %>")) {
+            PsiElement target = gotoTarget("j.jsp", text);
+            assertNotNull(text, target);
+            assertTrue(((PsiFile) target).getVirtualFile().getPath().endsWith("com/b/UserDao.java"));
+        }
+        assertNull(gotoTarget("j.jsp", "<% User<caret>Dao d; %>"));
+    }
+
+    // ---- 짝 표시, 자동 닫기, 접기, 구조, 경고 ----
+
+    public void testTagPairHighlight() {
+        myFixture.configureByText("t.jsp", "<c:if test=\"${a}\">\n<c:if test=\"${b}\"></c:if>\n</c:i<caret>f>");
+        var handler = com.intellij.codeInsight.highlighting.HighlightUsagesHandler.createCustomHandler(myFixture.getEditor(), myFixture.getFile());
+        assertNotNull(handler);
+        @SuppressWarnings("unchecked")
+        var typed = (com.intellij.codeInsight.highlighting.HighlightUsagesHandlerBase<PsiElement>) handler;
+        typed.computeUsages(typed.getTargets());
+        assertTrue(typed.getReadUsages().contains(com.intellij.openapi.util.TextRange.create(1, 5)));
+        assertEquals(2, typed.getReadUsages().size());
+    }
+
+    public void testBraceMatching() {
+        String text = "<script>\nif (a) { b[\"}\"]; }\n</script>";
+        myFixture.configureByText("t.jsp", text);
+        myFixture.getEditor().getCaretModel().moveToOffset(text.indexOf('{'));
+        assertEquals(text.lastIndexOf('}'),
+                com.intellij.codeInsight.highlighting.BraceMatchingUtil.getMatchedBraceOffset(myFixture.getEditor(), true, myFixture.getFile()));
+    }
+
+    public void testAutoCloseTag() {
+        assertTyped("<c:if test=\"${a}\"<caret>", "<c:if test=\"${a}\"><caret></c:if>");
+        assertTyped("<div>\n<div class=\"a\"<caret>\n</div>", "<div>\n<div class=\"a\"><caret></div>\n</div>");
+        assertTyped("<c:if test=\"a\"<caret>x</c:if>", "<c:if test=\"a\"><caret>x</c:if>");
+        assertTyped("<br<caret>", "<br><caret>");
+        assertTyped("<c:out value=\"a\"/<caret>", "<c:out value=\"a\"/><caret>");
+        assertTyped("<script>\nif (a <caret>\n</script>", "<script>\nif (a ><caret>\n</script>");
+        assertTyped("<% if (a <caret> %>", "<% if (a ><caret> %>");
+    }
+
+    public void testFolding() {
+        myFixture.configureByText("t.jsp", "<%--\na\n--%>\n<%\nint a;\n%>\n<c:if test=\"${a}\">\nb\n</c:if>\n<script>\nfunction save() {\n}\n</script>\n<c:if test=\"a\">one line</c:if>");
+        com.intellij.testFramework.EditorTestUtil.buildInitialFoldingsInBackground(myFixture.getEditor());
+        List<String> placeholders = new java.util.ArrayList<>();
+        for (var region : myFixture.getEditor().getFoldingModel().getAllFoldRegions()) placeholders.add(region.getPlaceholderText());
+        assertEquals(List.of("<%--...--%>", "<%...%>", "...", "...", "{...}"), placeholders);
+    }
+
+    public void testStructureView() {
+        myFixture.configureByText("t.jsp", "<%! String esc(String a) { return a; } %>\n<script>\nfunction save(a) { if (a) { } }\n"
+                + "var form = { submit : function() { $.ajax({ success : function(r) { } }); }, reset() { } };\n"
+                + "var arrow = (a) => { };\nform.init = async function() { };\n$(function() { });\nfoo(1, function() { });\n</script>");
+        myFixture.testStructureView(view -> {
+            List<String> names = new java.util.ArrayList<>();
+            for (var child : view.getTreeModel().getRoot().getChildren()) names.add(child.getPresentation().getPresentableText());
+            assertEquals(List.of("esc()", "save()", "submit()", "reset()", "arrow()", "init()"), names);
+        });
+    }
+
+    public void testUnclosedTagWarning() {
+        myFixture.enableInspections(new com.github.codex.jsplite.inspection.JspLiteUnclosedTagInspection());
+        assertWarnings("<c:if test=\"a\"><c:forEach items=\"a\"></c:if></c:when><o:p><div>", "c:forEach", "c:when");
+        assertWarnings("<c:if test=\"a\"><div></c:if><c:if test=\"a\"></div></c:if><c:out value=\"a\"/><c:set var=\"a\" value=\"<c:out value='b'/>\"/>");
+        assertWarnings("<script>\n//<c:if test=\"${a}\">\na();\n//</c:if>\n</script>\n<%-- <c:if test=\"a\"> --%>\n<% String s = \"<c:if>\"; // <c:if> %>");
+        assertWarnings("<option <c:if test=\"${a}\">selected</c:if>>a</option><p class=\"<c:if test=\"${a}\">on</c:if>\">");
+    }
+
+    // ---- JSP 주석 ----
+
+    public void testLineCommentUsesJspCommentForJspCode() {
+        assertToggle("<c:if test=\"a\">", "<%--<c:if test=\"a\">--%>");
+        assertToggle("<p>${name}</p>", "<%--<p>${name}</p>--%>");
+        assertToggle("<p>a</p>", "<!--<p>a</p>-->");
+        assertAction(IdeActions.ACTION_COMMENT_LINE, "<script>\n<caret><c:if test=\"a\">\n</script>", "<script>\n<%--<c:if test=\"a\">--%>\n</script>");
+        assertAction(IdeActions.ACTION_COMMENT_LINE, "<script>\n<caret>var a = '${b}';\n</script>", "<script>\n//var a = '${b}';\n</script>");
+        assertAction(IdeActions.ACTION_COMMENT_LINE, "<selection><p>a</p>\n<p>${b}</p></selection>", "<!--<p>a</p>-->\n<%--<p>${b}</p>--%>");
+    }
+
+    public void testBlockCommentUsesJspCommentForJspCode() {
+        assertAction(IdeActions.ACTION_COMMENT_BLOCK, "<selection><c:out value=\"a\"/></selection>", "<%--<c:out value=\"a\"/>--%>");
+        assertAction(IdeActions.ACTION_COMMENT_BLOCK, "<selection><%--<c:out value=\"a\"/>--%></selection>", "<c:out value=\"a\"/>");
+        assertAction(IdeActions.ACTION_COMMENT_BLOCK, "<selection><b>a</b></selection>", "<!--<b>a</b>-->");
+    }
+
+    private void assertToggle(String plain, String commented) {
+        assertAction(IdeActions.ACTION_COMMENT_LINE, plain, commented);
+        assertAction(IdeActions.ACTION_COMMENT_LINE, commented, plain);
+    }
+
+    private void assertTyped(String before, String after) {
+        myFixture.configureByText("t.jsp", before);
+        myFixture.type('>');
+        myFixture.checkResult(after);
+    }
+
+    private void assertWarnings(String text, String... names) {
+        myFixture.configureByText("t.jsp", text);
+        List<String> actual = new java.util.ArrayList<>();
+        for (var info : myFixture.doHighlighting(com.intellij.lang.annotation.HighlightSeverity.WARNING)) actual.add(info.getText());
+        assertEquals(List.of(names), actual);
+    }
+
+    private void assertItems(String path, String text, String... items) {
+        gotoFile(path, text);
+        myFixture.completeBasic();
+        List<String> actual = myFixture.getLookupElementStrings();
+        if (actual == null) {
+            // 후보가 하나면 바로 입력된다.
+            int caret = myFixture.getCaretOffset();
+            String inserted = myFixture.getEditor().getDocument().getText();
+            assertTrue(inserted, items.length == 1 && inserted.substring(Math.max(0, text.indexOf("<caret>") - 3), Math.min(inserted.length(), caret + 40)).contains(items[0]));
+            return;
+        }
+        assertTrue(List.of(items) + " not in " + actual, actual.containsAll(List.of(items)));
     }
 
     private void assertCompletion(String before, String item, String after) {
@@ -181,6 +380,11 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
     }
 
     private PsiElement gotoTarget(String path, String text) {
+        gotoFile(path, text);
+        return GotoDeclarationAction.findTargetElement(getProject(), myFixture.getEditor(), myFixture.getCaretOffset());
+    }
+
+    private void gotoFile(String path, String text) {
         VirtualFile existing = myFixture.findFileInTempDir(path);
         if (existing != null) {
             myFixture.saveText(existing, text);
@@ -188,6 +392,5 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
             existing = myFixture.addFileToProject(path, text).getVirtualFile();
         }
         myFixture.configureFromExistingVirtualFile(existing);
-        return GotoDeclarationAction.findTargetElement(getProject(), myFixture.getEditor(), myFixture.getCaretOffset());
     }
 }

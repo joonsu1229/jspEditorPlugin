@@ -6,7 +6,7 @@
 
     <description><![CDATA[
         Lightweight JSP editing support for IntelliJ IDEA Community Edition.
-        Provides file type recognition, JSP/HTML/EL highlighting, completion, comments, and include navigation.
+        Provides file type recognition, JSP/HTML/EL highlighting, completion, comments, navigation, folding, structure view, and tag matching.
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
@@ -30,6 +30,36 @@
         <lang.commenter
                 language="JSP Lite"
                 implementationClass="com.github.codex.jsplite.editor.JspLiteCommenter"/>
+
+        <lang.braceMatcher
+                language="JSP Lite"
+                implementationClass="com.github.codex.jsplite.editor.JspLiteBraceMatcher"/>
+
+        <lang.foldingBuilder
+                language="JSP Lite"
+                implementationClass="com.github.codex.jsplite.editor.JspLiteFoldingBuilder"/>
+
+        <lang.psiStructureViewFactory
+                language="JSP Lite"
+                implementationClass="com.github.codex.jsplite.structure.JspLiteStructureViewFactory"/>
+
+        <basicWordSelectionFilter
+                implementation="com.github.codex.jsplite.editor.JspLiteWordSelectionFilter"/>
+
+        <typedHandler
+                implementation="com.github.codex.jsplite.editor.JspLiteTypedHandler"/>
+
+        <highlightUsagesHandlerFactory
+                implementation="com.github.codex.jsplite.editor.JspLiteTagHighlightFactory"/>
+
+        <localInspection
+                language="JSP Lite"
+                shortName="JspLiteUnclosedTag"
+                displayName="짝이 맞지 않는 JSP/JSTL 태그"
+                groupName="JSP Lite"
+                enabledByDefault="true"
+                level="WARNING"
+                implementationClass="com.github.codex.jsplite.inspection.JspLiteUnclosedTagInspection"/>
 
         <completion.contributor
                 language="JSP Lite"
