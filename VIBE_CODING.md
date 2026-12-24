@@ -20,8 +20,8 @@ Community Edition 사용자가 레거시 JSP 프로젝트를 열었을 때 최�
 
 ## 현재 버전
 
-- Plugin version: `0.1.6`
-- 설치 ZIP: `build/distributions/jsp-lite-intellij-plugin-0.1.6.zip`
+- Plugin version: `0.1.7`
+- 설치 ZIP: `build/distributions/jsp-lite-intellij-plugin-0.1.7.zip`
 - 0.1.6 핵심 변경: 다크 테마 기준 단일 RGB 제거, `JBColor(light, dark)`와 IntelliJ 기본 Color Scheme fallback 사용
 
 ## 중요한 설계 원칙
@@ -59,7 +59,6 @@ src/main/java/com/github/codex/jsplite/
     JspLiteCommenter.java
 
   navigation/
-    JspLiteReferenceContributor.java
     JspLiteGotoDeclarationHandler.java
 ```
 
@@ -85,6 +84,8 @@ JSP Lite의 가장 중요한 파일입니다. 별도 grammar generator 없이 `L
 
 - `<script>`와 `<style>` 내부에서도 JSP/EL이 나올 수 있습니다.
 - HTML tag attribute 안에서도 JSP/EL이 나올 수 있습니다.
+- 상태는 `host | inner | 따옴표 | 중첩 태그` 비트 조합입니다. 새 영역은 조합 상수를 늘리지 말고 해당 비트에 추가합니다.
+- 증분 하이라이팅은 상태 0(`TOP`)에서 재시작하므로 `TOP`은 줄 시작에서만 씁니다.
 - lexer는 완전한 parser가 아니므로 지나치게 복잡한 문법 검증을 넣지 않는 편이 낫습니다.
 
 ### `JspLiteSyntaxHighlighter.java`
@@ -142,37 +143,24 @@ JSP Lite의 가장 중요한 파일입니다. 별도 grammar generator 없이 `L
 - 파일 앞부분에서 `taglib` directive를 읽어 `c`, `fmt` prefix 변경을 반영합니다.
 - scan limit은 `64_000`자로 제한되어 있습니다.
 
-### `JspLiteReferenceContributor.java`
-
-PSI reference 기반 이동을 제공합니다.
-
-현재 처리:
-
-- `<%@ include file="..." %>`
-- `<jsp:include page="..." />`
-- `<jsp:forward page="..." />`
-- JSP 파일 안의 JavaScript 함수 호출에서 함수 선언으로 이동
-- HTML event attribute 안의 JavaScript 호출 이동
-
-include path 해석 순서:
-
-- 상대 경로는 현재 JSP 파일의 parent 기준
-- `/...` 경로는 `webapp`, `WebContent`, `web` 폴더 기준 탐색
-- 실패 시 project base dir 기준 탐색
-
 ### `JspLiteGotoDeclarationHandler.java`
 
 Ctrl+Click/Go to Declaration 보강용 핸들러입니다.
 
+`PsiReferenceContributor`는 쓰지 않습니다. 이 플러그인의 PSI는 일반 토큰(`LeafPsiElement`)뿐이고, IntelliJ는 일반 토큰에 대해 contributor를 호출하지 않습니다.
+
 현재 처리:
 
+- `<%@ include file="..." %>`, `<jsp:include page="..." />`, `<jsp:forward page="..." />` 경로 이동
 - JSP 내부 JS 함수 선언 이동
 - 변수 선언 이동
 - 함수 파라미터 이동
 - JSTL `var="..."`로 선언된 변수 이동
-- `object.method()` 형태의 메서드 선언 이동
+- `object.method()` 형태의 메서드 선언 이동 (`object.method = function`, `object = { method: function }`)
 - `<script src="...">`로 연결된 외부 `.js` 파일 검색
 - 프로젝트 내 `.js` 파일 suffix 검색
+
+include path 해석 순서: 상대 경로는 현재 파일 기준, `/...`는 `webapp`, `WebContent`, `web` 폴더 기준, 실패 시 프로젝트 루트 기준.
 
 주의할 점:
 
@@ -185,8 +173,8 @@ Ctrl+Click/Go to Declaration 보강용 핸들러입니다.
 
 현재 동작:
 
-- `<script>` 내부 line comment: `//`
-- `<script>` 내부 block comment: `/* ... */`
+- `<script>`, 스크립틀릿 내부 line comment: `//`
+- `<script>`, 스크립틀릿, `<style>` 내부 block comment: `/* ... */`
 - 그 외 영역 line/block comment: `<!-- ... -->`
 - commented block comment prefix/suffix: `<%--`, `--%>`
 
@@ -195,19 +183,19 @@ Ctrl+Click/Go to Declaration 보강용 핸들러입니다.
 저장소 루트에서 실행:
 
 ```powershell
-.\gradlew.bat -p jsp-lite-intellij-plugin buildPlugin
+.\gradlew.bat buildPlugin
 ```
 
-플러그인 모듈 안에서 실행할 경우:
+테스트:
 
 ```powershell
-..\gradlew.bat buildPlugin
+.\gradlew.bat test
 ```
 
 생성물:
 
 ```text
-jsp-lite-intellij-plugin\build\distributions\jsp-lite-intellij-plugin-0.1.6.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.7.zip
 ```
 
 ## 로컬 환경 의존성
@@ -237,7 +225,7 @@ intellijPlatform {
 Ultimate JSP 지원을 복제하지 말고, lightweight lexer/regex 기반 편의 기능을 유지해라.
 색상은 단일 고정 RGB를 쓰지 말고 JBColor(light, dark)와 TextAttributesKey fallback을 써라.
 기능 추가 전 README.md와 VIBE_CODING.md를 읽고 기존 구조를 따라라.
-변경 후 ./gradlew.bat -p jsp-lite-intellij-plugin buildPlugin로 빌드 검증해라.
+변경 후 ./gradlew.bat buildPlugin로 빌드 검증해라.
 ```
 
 ## 작업할 때 조심할 점
@@ -276,7 +264,6 @@ Ultimate JSP 지원을 복제하지 말고, lightweight lexer/regex 기반 편�
 - [x] color settings page 등록
 - [x] commenter 등록
 - [x] completion contributor 등록
-- [x] reference contributor 등록
 - [x] goto declaration handler 등록
 - [x] 0.1.6 테마 색상 개선
-- [x] `jsp-lite-intellij-plugin-0.1.6.zip` 빌드 완료
+- [x] `jsp-lite-intellij-plugin-0.1.7.zip` 빌드 완료

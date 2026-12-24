@@ -1,10 +1,12 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
 plugins {
     id("java")
     id("org.jetbrains.intellij.platform")
 }
 
 group = "com.github.codex"
-version = "0.1.6"
+version = "0.1.7"
 
 java {
     toolchain {
@@ -12,10 +14,21 @@ java {
     }
 }
 
+// 로컬 IntelliJ가 있으면 그것으로, 없으면 Community 배포본을 내려받아 빌드한다.
+val platformLocalPath = providers.gradleProperty("platformLocalPath").orNull.orEmpty()
+val platformVersion = providers.gradleProperty("platformVersion").get()
+
 dependencies {
     intellijPlatform {
-        local("D:/IntelliJ IDEA Community Edition")
+        if (platformLocalPath.isNotBlank() && file(platformLocalPath).exists()) {
+            local(platformLocalPath)
+        } else {
+            intellijIdeaCommunity(platformVersion)
+        }
+        testFramework(TestFrameworkType.Bundled)
     }
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.opentest4j:opentest4j:1.3.0")
 }
 
 intellijPlatform {

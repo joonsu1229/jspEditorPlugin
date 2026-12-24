@@ -19,13 +19,25 @@ IntelliJ IDEA Community Edition은 Ultimate Edition처럼 JSP/Java EE 지원을 
 - EL expression 하이라이팅 및 기본 EL 키워드 인식
 - `<script>` 안의 JavaScript 유사 코드 하이라이팅
 - `<style>` 안의 CSS 유사 코드 하이라이팅
-- JSP/HTML/JavaScript 문맥별 주석 처리
+- JSP/HTML/JavaScript/CSS/스크립틀릿 문맥별 주석 처리
 - JSP directive, JSTL tag, EL implicit object, 자주 쓰는 attribute 자동완성
 - 선언된 JSTL prefix를 읽어서 `c`, `fmt` 외 커스텀 prefix 자동완성에 반영
 - `<%@ include file="..." %>`, `<jsp:include page="..." />`, `<jsp:forward page="..." />` 경로 이동
 - JSP 내부 JavaScript 함수/변수 이동
 - `<script src="...">`로 연결된 JavaScript 파일의 함수 선언 이동
 - `Settings > Editor > Color Scheme > JSP Lite` 색상 설정 페이지 제공
+
+## 0.1.7 변경점
+
+- `<%@ include %>`, `<jsp:include>`, `<jsp:forward>` 경로 이동이 동작하지 않던 문제를 고쳤습니다.
+- `callAjax(1, function(r) {` 같은 호출문을 함수 선언으로 오인하던 문제를 고쳤습니다.
+- `var form = { submit: function() {} }` 형태의 객체 메서드로 이동할 수 있습니다.
+- 일반 텍스트, 태그, 스크립틀릿에서는 프로젝트 전체 JS를 검색하지 않으며, 검색 중 입력하면 바로 취소됩니다.
+- `<% } // end if %>` 뒤쪽, JS의 `i<arr.length`, CSS 속성, 속성값 안의 EL/JSP 하이라이팅을 바로잡았습니다.
+- `<td>성명(필수)</td>` 같은 일반 텍스트를 코드 색으로 칠하지 않습니다.
+- 스크립틀릿과 `<style>` 안에서는 `//`, `/* */`로 주석 처리합니다.
+- 태그 자동완성에서 prefix와 directive가 중복 입력되던 문제, 닫는 태그에 속성이 붙던 문제, 커서 위치를 고쳤습니다.
+- 회귀 테스트를 추가했습니다.
 
 ## 0.1.6 변경점
 
@@ -40,7 +52,7 @@ IntelliJ IDEA Community Edition은 Ultimate Edition처럼 JSP/Java EE 지원을 
 빌드된 ZIP 파일을 IntelliJ IDEA Community Edition에 직접 설치합니다.
 
 ```text
-jsp-lite-intellij-plugin\build\distributions\jsp-lite-intellij-plugin-0.1.6.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.7.zip
 ```
 
 설치 순서:
@@ -49,7 +61,7 @@ jsp-lite-intellij-plugin\build\distributions\jsp-lite-intellij-plugin-0.1.6.zip
 2. `File > Settings > Plugins`로 이동합니다.
 3. 톱니바퀴 아이콘을 누릅니다.
 4. `Install Plugin from Disk...`를 선택합니다.
-5. `jsp-lite-intellij-plugin\build\distributions\jsp-lite-intellij-plugin-0.1.6.zip`을 선택합니다.
+5. `build\distributions\jsp-lite-intellij-plugin-0.1.7.zip`을 선택합니다.
 6. IntelliJ를 재시작합니다.
 
 `.jsp` 파일이 여전히 plain text나 다른 파일 형식으로 열린다면 `Settings > Editor > File Types`에서 `*.jsp` 등록을 확인하세요. 잘못된 파일 형식에 등록되어 있으면 제거한 뒤 `JSP Lite`에 다시 추가하면 됩니다.
@@ -71,19 +83,19 @@ Settings > Editor > Color Scheme > JSP Lite
 저장소 루트에서 실행합니다.
 
 ```powershell
-.\gradlew.bat -p jsp-lite-intellij-plugin buildPlugin
+.\gradlew.bat buildPlugin
 ```
 
 생성 위치:
 
 ```text
-jsp-lite-intellij-plugin\build\distributions\
+build\distributions\
 ```
 
 현재 버전의 설치 파일:
 
 ```text
-jsp-lite-intellij-plugin\build\distributions\jsp-lite-intellij-plugin-0.1.6.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.7.zip
 ```
 
 ## 개발 환경
@@ -91,9 +103,21 @@ jsp-lite-intellij-plugin\build\distributions\jsp-lite-intellij-plugin-0.1.6.zip
 - Java toolchain: 21
 - Java compile target: 11
 - Gradle IntelliJ Platform Plugin 사용
-- IntelliJ Platform local path: `D:/IntelliJ IDEA Community Edition`
+- IntelliJ 경로: `gradle.properties`의 `platformLocalPath` (경로가 없으면 `platformVersion` 배포본을 내려받음)
 
-`jsp-lite-intellij-plugin/gradle.properties`에서 로컬 JDK와 trustStore 경로를 사용합니다. 다른 PC에서 빌드한다면 해당 경로를 환경에 맞게 바꿔야 합니다.
+`gradle.properties`에는 개발 PC의 JDK, trustStore 경로가 들어 있습니다. 다른 PC에서는 저장소 파일을 고치지 말고 `%USERPROFILE%\.gradle\gradle.properties`에 같은 키를 적으면 그 값이 우선합니다.
+
+```properties
+org.gradle.java.home=C:/경로/jdk21
+org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+platformLocalPath=C:/경로/IntelliJ IDEA Community Edition
+```
+
+테스트 실행:
+
+```powershell
+.\gradlew.bat test
+```
 
 ## 현재 범위
 
@@ -133,7 +157,6 @@ src/main/java/com/github/codex/jsplite/
   editor/
     JspLiteCommenter.java
   navigation/
-    JspLiteReferenceContributor.java
     JspLiteGotoDeclarationHandler.java
 ```
 

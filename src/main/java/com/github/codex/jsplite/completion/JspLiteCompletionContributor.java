@@ -13,10 +13,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class JspLiteCompletionContributor extends CompletionContributor {
     private static final int CONTEXT_LIMIT = 180;
     private static final int TAGLIB_SCAN_LIMIT = 64_000;
+    private static final Pattern DIRECTIVE_START = Pattern.compile("<%@\\s*\\w*$");
+    private static final Pattern TAG_START = Pattern.compile("<(/?)([\\w:-]*)$");
+    private static final Pattern SNIPPET_START = Pattern.compile("(?:<%?[=!-]*|\\$\\{?)$");
 
     private static final List<String> DIRECTIVES = List.of(
             "<%@ page contentType=\"text/html; charset=UTF-8\" pageEncoding=\"UTF-8\" %>",
@@ -66,9 +71,13 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
         int offset = Math.max(0, Math.min(parameters.getOffset(), text.length()));
         String before = text.subSequence(Math.max(0, offset - CONTEXT_LIMIT), offset).toString();
 
-        if (before.endsWith("<%@") || before.contains("<%@")) {
-            addAll(result, DIRECTIVES, "JSP directive");
+        Matcher directive = DIRECTIVE_START.matcher(before);
+        if (directive.find()) {
+            addAll(result.withPrefixMatcher(directive.group()), DIRECTIVES, "JSP directive");
+        }
+        if (insideDirective(before)) {
             addAll(result, DIRECTIVE_ATTRIBUTES, "JSP directive attribute");
+            return;
         }
 
         if (insideEl(before)) {
@@ -77,9 +86,13 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
             return;
         }
 
-        if (before.endsWith("<") || before.endsWith("</") || before.matches("(?s).*<\\w*$")) {
+        Matcher tagStart = TAG_START.matcher(before);
+        if (tagStart.find()) {
+            boolean closing = !tagStart.group(1).isEmpty();
+            // 기본 접두어는 ':' 뒤만 잡으므로 "c:fo" 전체를 접두어로 지정해야 "c:c:forEach"처럼 중복되지 않는다.
+            CompletionResultSet tagResult = result.withPrefixMatcher(tagStart.group(2));
             for (String tag : visibleTags(text, before)) {
-                addTag(result, tag, commonTail(tag));
+                addTag(tagResult, tag, closing ? "" : commonTail(tag));
             }
         }
 
@@ -87,7 +100,14 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
             addAll(result, ATTRIBUTES, "Attribute");
         }
 
-        addAll(result, List.of("<% %>", "<%= %>", "<%! %>", "<%-- --%>", "${}"), "JSP snippet");
+        Matcher snippet = SNIPPET_START.matcher(before);
+        addAll(snippet.find() ? result.withPrefixMatcher(snippet.group()) : result,
+                List.of("<% %>", "<%= %>", "<%! %>", "<%-- --%>", "${}"), "JSP snippet");
+    }
+
+    private static boolean insideDirective(String before) {
+        int open = before.lastIndexOf("<%@");
+        return open >= 0 && open > before.lastIndexOf("%>");
     }
 
     private static void addAll(CompletionResultSet result, List<String> values, String type) {
@@ -96,12 +116,13 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
         }
     }
 
-    private static void addTag(CompletionResultSet result, String tag, String attrs) {
-        String insert = attrs.isBlank() ? tag + ">" : tag + " " + attrs + "=\"\">";
+    private static void addTag(CompletionResultSet result, String tag, String attribute) {
+        String insert = attribute.isBlank() ? tag + ">" : tag + " " + attribute + "=\"\">";
+        int caret = attribute.isBlank() ? insert.length() : insert.length() - 2;
         result.addElement(LookupElementBuilder.create(tag)
                 .withInsertHandler((context, item) -> {
                     context.getDocument().replaceString(context.getStartOffset(), context.getTailOffset(), insert);
-                    context.getEditor().getCaretModel().moveToOffset(context.getStartOffset() + insert.length() - 2);
+                    context.getEditor().getCaretModel().moveToOffset(context.getStartOffset() + caret);
                 })
                 .withTypeText("JSP/JSTL tag", true)
                 .withIcon(AllIcons.Nodes.Tag));

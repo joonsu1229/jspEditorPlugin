@@ -6,40 +6,42 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public final class JspLiteLexer extends LexerBase {
+    // 상태 = host(바깥 영역) + inner(JSP/EL 내부) + 문자열 따옴표 + 문자열 안에 중첩된 태그.
+    // 증분 하이라이팅은 상태 0(TOP)인 토큰부터 다시 시작하므로, TOP은 줄 단위로 안전한 위치에서만 쓴다.
     private static final int TOP = 0;
     private static final int HTML_TAG = 1;
     private static final int HTML_SCRIPT_TAG = 2;
     private static final int HTML_STYLE_TAG = 3;
-    private static final int JSP_DIRECTIVE = 4;
-    private static final int JSP_SCRIPTLET = 5;
-    private static final int JSP_EXPRESSION = 6;
-    private static final int JSP_DECLARATION = 7;
-    private static final int EL = 8;
-    private static final int SCRIPT = 9;
-    private static final int STYLE = 10;
-    private static final int HTML_TAG_IN_SCRIPT = 11;
-    private static final int HTML_TAG_IN_STYLE = 12;
-    private static final int EL_IN_SCRIPT = 13;
-    private static final int EL_IN_STYLE = 14;
-    private static final int EL_IN_HTML_TAG = 15;
-    private static final int EL_IN_HTML_SCRIPT_TAG = 16;
-    private static final int EL_IN_HTML_STYLE_TAG = 17;
-    private static final int EL_IN_HTML_TAG_IN_SCRIPT = 18;
-    private static final int EL_IN_HTML_TAG_IN_STYLE = 19;
-    private static final int JSP_DIRECTIVE_IN_SCRIPT = 20;
-    private static final int JSP_SCRIPTLET_IN_SCRIPT = 21;
-    private static final int JSP_EXPRESSION_IN_SCRIPT = 22;
-    private static final int JSP_DECLARATION_IN_SCRIPT = 23;
-    private static final int JSP_DIRECTIVE_IN_STYLE = 24;
-    private static final int JSP_SCRIPTLET_IN_STYLE = 25;
-    private static final int JSP_EXPRESSION_IN_STYLE = 26;
-    private static final int JSP_DECLARATION_IN_STYLE = 27;
-    private static final int JSP_DIRECTIVE_IN_HTML_TAG = 28;
-    private static final int JSP_SCRIPTLET_IN_HTML_TAG = 29;
-    private static final int JSP_EXPRESSION_IN_HTML_TAG = 30;
-    private static final int JSP_DECLARATION_IN_HTML_TAG = 31;
+    private static final int SCRIPT = 4;
+    private static final int STYLE = 5;
+    private static final int HTML_TAG_IN_SCRIPT = 6;
+    private static final int HTML_TAG_IN_STYLE = 7;
+    /** 최상위 영역에서 줄 중간. */
+    private static final int TOP_LINE = 8;
+    /** 최상위 영역에서 태그 뒤. 줄이 끝날 때까지 일반 텍스트로 본다. */
+    private static final int TOP_TEXT = 9;
+    private static final int HOST_MASK = 0xF;
+
+    private static final int JSP_DIRECTIVE = 1 << 4;
+    private static final int JSP_SCRIPTLET = 2 << 4;
+    private static final int JSP_EXPRESSION = 3 << 4;
+    private static final int JSP_DECLARATION = 4 << 4;
+    private static final int EL = 5 << 4;
+    private static final int INNER_MASK = 0x7 << 4;
+
+    private static final int QUOTE_SHIFT = 7;
+    private static final int QUOTE_MASK = 0x3 << QUOTE_SHIFT;
+    private static final int NESTED_TAG = 1 << 9;
+    private static final int NESTED_QUOTE_SHIFT = 10;
+    private static final int NESTED_QUOTE_MASK = 0x3 << NESTED_QUOTE_SHIFT;
+    private static final int STATE_LIMIT = 1 << 12;
+    private static final String QUOTES = "\0\"'`";
+
+    /** 주석 토글처럼 렉서 밖에서 위치의 언어를 알아야 할 때 쓰는 구분. */
+    public enum Context { HTML, SCRIPT, STYLE, JAVA }
 
     private static final Set<String> CODE_KEYWORDS = Set.of(
             "abstract", "as", "async", "await", "boolean", "break", "byte", "case", "catch", "char", "class",
@@ -60,22 +62,45 @@ public final class JspLiteLexer extends LexerBase {
             "var", "let", "const"
     );
 
+    private static final Pattern EMBEDDED = Pattern.compile("<%.*?(?:%>|$)|[$#]\\{[^}]*}");
+    private static final Pattern ENTITY_END = Pattern.compile("&#?\\w+;$");
+    private static final Pattern BARE_CODE = Pattern.compile(
+            "^(?://|/\\*)"
+                    + "|^(?:function|class)\\s+[A-Za-z_$]"
+                    + "|^(?:var|let|const)\\s+[A-Za-z_$][\\w$]*\\s*(?:[=;,]|$)"
+                    + "|^(?:if|for|while|switch|catch)\\s*\\("
+                    + "|^(?:try|do|else|finally)\\s*(?:\\{|$)"
+                    + "|^(?:return|break|continue|debugger)\\s*$"
+                    + "|^[\\[\\]{}]"
+                    + "|[;{}]$"
+                    // 대입문: a.b = 1
+                    + "|^[A-Za-z_$][\\w$.\\[\\]'\"]*\\s*[-+*/%|&]?=(?!=)"
+                    // 객체 리터럴: a: 1, 'b': foo,
+                    + "|^(?:[A-Za-z_$][\\w$]*|'[^']*'|\"[^\"]*\")\\s*:\\s*(?:.*[,\\[(]$|['\"\\d\\[{]|function\\b|(?:true|false|null)\\b)"
+                    // 줄이 이어지는 호출문: foo(a, / .done(function(
+                    + "|^\\.?[A-Za-z_$][\\w$.]*\\(.*[,(]$"
+                    + "|\\$\\(|\\$\\.|\\b(?:document|window|console)\\.\\w"
+    );
+
     private CharSequence buffer = "";
-    private int startOffset;
     private int endOffset;
     private int tokenStart;
     private int tokenEnd;
     private int state;
     private IElementType tokenType;
+    private int bareLineStart;
+    private int bareLineEnd;
+    private boolean bareLineIsCode;
 
     @Override
     public void start(@NotNull CharSequence buffer, int startOffset, int endOffset, int initialState) {
         this.buffer = buffer;
-        this.startOffset = startOffset;
         this.endOffset = endOffset;
         this.tokenStart = startOffset;
         this.tokenEnd = startOffset;
-        this.state = normalizeState(initialState);
+        this.state = initialState >= 0 && initialState < STATE_LIMIT ? initialState : TOP;
+        this.bareLineStart = -1;
+        this.bareLineEnd = -1;
         locateToken();
     }
 
@@ -115,6 +140,17 @@ public final class JspLiteLexer extends LexerBase {
         return endOffset;
     }
 
+    /** 현재 토큰이 끝난 지점의 언어. */
+    public @NotNull Context getContext() {
+        int inner = state & INNER_MASK;
+        if (inner == JSP_SCRIPTLET || inner == JSP_EXPRESSION || inner == JSP_DECLARATION) return Context.JAVA;
+        if (inner != 0) return Context.HTML;
+        int host = state & HOST_MASK;
+        if (host == SCRIPT) return Context.SCRIPT;
+        if (host == STYLE) return Context.STYLE;
+        return Context.HTML;
+    }
+
     private void locateToken() {
         if (tokenStart >= endOffset) {
             tokenType = null;
@@ -128,33 +164,64 @@ public final class JspLiteLexer extends LexerBase {
             return;
         }
         if (startsWith(tokenStart, "<%@")) {
-            tokenType = JspLiteTokenTypes.JSP_DIRECTIVE;
-            tokenEnd = tokenStart + 3;
-            state = jspStateFor(state, JSP_DIRECTIVE);
+            openInner(JspLiteTokenTypes.JSP_DIRECTIVE, 3, JSP_DIRECTIVE);
             return;
         }
         if (startsWith(tokenStart, "<%=")) {
-            tokenType = JspLiteTokenTypes.JSP_EXPRESSION;
-            tokenEnd = tokenStart + 3;
-            state = jspStateFor(state, JSP_EXPRESSION);
+            openInner(JspLiteTokenTypes.JSP_EXPRESSION, 3, JSP_EXPRESSION);
             return;
         }
         if (startsWith(tokenStart, "<%!")) {
-            tokenType = JspLiteTokenTypes.JSP_DECLARATION;
-            tokenEnd = tokenStart + 3;
-            state = jspStateFor(state, JSP_DECLARATION);
+            openInner(JspLiteTokenTypes.JSP_DECLARATION, 3, JSP_DECLARATION);
             return;
         }
         if (startsWith(tokenStart, "<%")) {
-            tokenType = JspLiteTokenTypes.JSP_SCRIPTLET;
-            tokenEnd = tokenStart + 2;
-            state = jspStateFor(state, JSP_SCRIPTLET);
+            openInner(JspLiteTokenTypes.JSP_SCRIPTLET, 2, JSP_SCRIPTLET);
             return;
         }
-        if (startsWith(tokenStart, "${") || startsWith(tokenStart, "#{")) {
-            tokenType = JspLiteTokenTypes.EL_EXPRESSION;
-            tokenEnd = tokenStart + 2;
-            state = elStateFor(state);
+
+        int inner = state & INNER_MASK;
+        if (inner == 0 && isElStart(tokenStart)) {
+            openInner(JspLiteTokenTypes.EL_EXPRESSION, 2, EL);
+            return;
+        }
+
+        int afterInner = state & ~INNER_MASK;
+        switch (inner) {
+            case JSP_DIRECTIVE:
+                lexDirective(afterInner);
+                return;
+            case JSP_SCRIPTLET:
+                lexCode("%>", JspLiteTokenTypes.JSP_SCRIPTLET, CODE_KEYWORDS, afterInner);
+                return;
+            case JSP_EXPRESSION:
+                lexCode("%>", JspLiteTokenTypes.JSP_EXPRESSION, CODE_KEYWORDS, afterInner);
+                return;
+            case JSP_DECLARATION:
+                lexCode("%>", JspLiteTokenTypes.JSP_DECLARATION, CODE_KEYWORDS, afterInner);
+                return;
+            case EL:
+                if (charAt(tokenStart) == '}' && closesElBrace(tokenStart)) {
+                    tokenType = JspLiteTokenTypes.OPERATOR;
+                    tokenEnd = tokenStart + 1;
+                    return;
+                }
+                lexCode("}", JspLiteTokenTypes.EL_EXPRESSION, EL_KEYWORDS, afterInner);
+                return;
+            default:
+                break;
+        }
+
+        if ((state & NESTED_QUOTE_MASK) != 0) {
+            lexQuoted(NESTED_QUOTE_SHIFT, tokenStart);
+            return;
+        }
+        if ((state & NESTED_TAG) != 0) {
+            lexNestedTag();
+            return;
+        }
+        if ((state & QUOTE_MASK) != 0) {
+            lexQuoted(QUOTE_SHIFT, tokenStart);
             return;
         }
 
@@ -165,40 +232,6 @@ public final class JspLiteLexer extends LexerBase {
             case HTML_TAG_IN_SCRIPT:
             case HTML_TAG_IN_STYLE:
                 lexHtmlTag();
-                break;
-            case JSP_DIRECTIVE:
-            case JSP_DIRECTIVE_IN_SCRIPT:
-            case JSP_DIRECTIVE_IN_STYLE:
-            case JSP_DIRECTIVE_IN_HTML_TAG:
-                lexDirective(stateAfterJsp(state));
-                break;
-            case JSP_SCRIPTLET:
-            case JSP_SCRIPTLET_IN_SCRIPT:
-            case JSP_SCRIPTLET_IN_STYLE:
-            case JSP_SCRIPTLET_IN_HTML_TAG:
-                lexCode("%>", JspLiteTokenTypes.JSP_SCRIPTLET, CODE_KEYWORDS, stateAfterJsp(state));
-                break;
-            case JSP_EXPRESSION:
-            case JSP_EXPRESSION_IN_SCRIPT:
-            case JSP_EXPRESSION_IN_STYLE:
-            case JSP_EXPRESSION_IN_HTML_TAG:
-                lexCode("%>", JspLiteTokenTypes.JSP_EXPRESSION, CODE_KEYWORDS, stateAfterJsp(state));
-                break;
-            case JSP_DECLARATION:
-            case JSP_DECLARATION_IN_SCRIPT:
-            case JSP_DECLARATION_IN_STYLE:
-            case JSP_DECLARATION_IN_HTML_TAG:
-                lexCode("%>", JspLiteTokenTypes.JSP_DECLARATION, CODE_KEYWORDS, stateAfterJsp(state));
-                break;
-            case EL:
-            case EL_IN_SCRIPT:
-            case EL_IN_STYLE:
-            case EL_IN_HTML_TAG:
-            case EL_IN_HTML_SCRIPT_TAG:
-            case EL_IN_HTML_STYLE_TAG:
-            case EL_IN_HTML_TAG_IN_SCRIPT:
-            case EL_IN_HTML_TAG_IN_STYLE:
-                lexCode("}", JspLiteTokenTypes.EL_EXPRESSION, EL_KEYWORDS, stateAfterEl(state));
                 break;
             case SCRIPT:
                 lexScript();
@@ -211,24 +244,88 @@ public final class JspLiteLexer extends LexerBase {
         }
     }
 
+    private void openInner(IElementType type, int length, int inner) {
+        tokenType = type;
+        tokenEnd = tokenStart + length;
+        int host = state & ~INNER_MASK;
+        state = (host == TOP ? TOP_LINE : host) | inner;
+    }
+
+    /** 문자열을 여는 따옴표를 만났을 때. 안에 JSP/EL/커스텀 태그가 있으면 그 앞까지만 토큰으로 끊는다. */
+    private void openQuoted(int shift, char quote) {
+        state |= QUOTES.indexOf(quote) << shift;
+        lexQuoted(shift, tokenStart + 1);
+    }
+
+    private void lexQuoted(int shift, int from) {
+        int mask = 0x3 << shift;
+        char quote = QUOTES.charAt((state & mask) >> shift);
+        boolean script = (state & HOST_MASK) == SCRIPT && (state & NESTED_TAG) == 0;
+        tokenType = script ? JspLiteTokenTypes.STRING : JspLiteTokenTypes.HTML_STRING;
+        for (int i = from; i < endOffset; i++) {
+            char c = buffer.charAt(i);
+            if (c == quote && !isEscaped(i, from)) {
+                tokenEnd = i + 1;
+                state &= ~mask;
+                return;
+            }
+            boolean lineBreak = script && quote != '`' && (c == '\n' || c == '\r') && !isEscaped(i, from);
+            if (lineBreak || (script && startsWithIgnoreCase(i, "</script"))) {
+                state &= ~mask;
+                if (i > tokenStart) {
+                    tokenEnd = i;
+                } else {
+                    locateToken();
+                }
+                return;
+            }
+            boolean nestedTag = shift == QUOTE_SHIFT && c == '<' && isPrefixedTagStart(i);
+            if (nestedTag || startsWith(i, "<%") || isElStart(i)) {
+                if (i > tokenStart) {
+                    tokenEnd = i;
+                } else {
+                    tokenType = JspLiteTokenTypes.HTML_TAG;
+                    tokenEnd = i + 1;
+                    state |= NESTED_TAG;
+                }
+                return;
+            }
+        }
+        tokenEnd = endOffset;
+    }
+
+    /** value="<c:out value="${x}"/>" 처럼 문자열 안에 들어 있는 커스텀 태그. */
+    private void lexNestedTag() {
+        char c = charAt(tokenStart);
+        if (c == '>') {
+            tokenType = JspLiteTokenTypes.HTML_TAG;
+            tokenEnd = tokenStart + 1;
+            state &= ~NESTED_TAG;
+        } else if (c == '"' || c == '\'') {
+            openQuoted(NESTED_QUOTE_SHIFT, c);
+        } else {
+            lexTagContent(c);
+        }
+    }
+
     private void lexTop() {
         if (startsWith(tokenStart, "<!--")) {
             tokenType = JspLiteTokenTypes.HTML_COMMENT;
             tokenEnd = untilAfter(tokenStart + 4, "-->");
-            state = TOP;
+            state = TOP_TEXT;
             return;
         }
         if (startsWithIgnoreCase(tokenStart, "<!doctype")) {
             tokenType = JspLiteTokenTypes.DOCTYPE;
             tokenEnd = untilAfter(tokenStart + 2, ">");
-            state = TOP;
+            state = TOP_TEXT;
             return;
         }
         char c = charAt(tokenStart);
         if (Character.isWhitespace(c)) {
             tokenType = JspLiteTokenTypes.WHITE_SPACE;
             tokenEnd = runWhitespace(tokenStart);
-            state = TOP;
+            if (containsLineBreak(tokenStart, tokenEnd)) state = TOP;
             return;
         }
         if (c == '<' && looksLikeTagStart(tokenStart)) {
@@ -237,14 +334,13 @@ public final class JspLiteLexer extends LexerBase {
             state = HTML_TAG;
             return;
         }
-        if (looksLikeBareCodeLine(tokenStart)) {
+        if (state == TOP) state = TOP_LINE;
+        if (state == TOP_LINE && looksLikeBareCodeLine(tokenStart)) {
             lexTopCode();
-            state = TOP;
             return;
         }
         tokenType = JspLiteTokenTypes.TEXT;
         tokenEnd = nextTopTextBoundary(tokenStart + 1);
-        state = TOP;
     }
 
     private void lexTopCode() {
@@ -256,9 +352,8 @@ public final class JspLiteLexer extends LexerBase {
             return;
         }
         if (startsWith(tokenStart, "/*")) {
-            int commentEnd = untilAfter(tokenStart + 2, "*/");
             tokenType = JspLiteTokenTypes.CODE_COMMENT;
-            tokenEnd = Math.min(commentEnd, boundary);
+            tokenEnd = indexOf(tokenStart + 2, "*/") < 0 ? boundary : untilAfter(tokenStart + 2, "*/");
             return;
         }
         if (c == '"' || c == '\'' || c == '`') {
@@ -274,7 +369,7 @@ public final class JspLiteLexer extends LexerBase {
         if (isNameStart(c)) {
             tokenEnd = Math.min(runCodeName(tokenStart), boundary);
             String word = slice(tokenStart, tokenEnd);
-            tokenType = CODE_KEYWORDS.contains(word) ? JspLiteTokenTypes.KEYWORD : classifyCodeIdentifier(tokenStart, tokenEnd);
+            tokenType = CODE_KEYWORDS.contains(word) && previousNonWhitespace(tokenStart) != '.' ? JspLiteTokenTypes.KEYWORD : classifyCodeIdentifier(tokenStart, tokenEnd);
             return;
         }
         tokenType = JspLiteTokenTypes.OPERATOR;
@@ -283,53 +378,51 @@ public final class JspLiteLexer extends LexerBase {
 
     private void lexHtmlTag() {
         char c = charAt(tokenStart);
-        if (Character.isWhitespace(c)) {
-            tokenType = JspLiteTokenTypes.WHITE_SPACE;
-            tokenEnd = runWhitespace(tokenStart);
-            return;
-        }
         if (c == '>') {
             tokenType = JspLiteTokenTypes.HTML_TAG;
             tokenEnd = tokenStart + 1;
             if (state == HTML_SCRIPT_TAG) {
-                state = isClosingTagEnd(tokenStart) ? TOP : SCRIPT;
+                state = SCRIPT;
             } else if (state == HTML_STYLE_TAG) {
-                state = isClosingTagEnd(tokenStart) ? TOP : STYLE;
+                state = STYLE;
             } else if (state == HTML_TAG_IN_SCRIPT) {
                 state = SCRIPT;
             } else if (state == HTML_TAG_IN_STYLE) {
                 state = STYLE;
             } else {
-                state = TOP;
+                state = TOP_TEXT;
             }
             return;
         }
         if (c == '<' && looksLikeTagStart(tokenStart)) {
             tokenType = JspLiteTokenTypes.HTML_TAG;
             tokenEnd = tokenStart + 1;
-            state = HTML_TAG;
-            return;
-        }
-        if (c == '/' || c == '=') {
-            tokenType = JspLiteTokenTypes.HTML_TAG;
-            tokenEnd = tokenStart + 1;
+            boolean insideCode = state == HTML_TAG_IN_SCRIPT && !startsWithIgnoreCase(tokenStart, "</script")
+                    || state == HTML_TAG_IN_STYLE && !startsWithIgnoreCase(tokenStart, "</style");
+            if (!insideCode) state = HTML_TAG;
             return;
         }
         if (c == '"' || c == '\'') {
-            tokenType = JspLiteTokenTypes.HTML_STRING;
-            tokenEnd = quotedEnd(tokenStart, c);
+            openQuoted(QUOTE_SHIFT, c);
+            return;
+        }
+        lexTagContent(c);
+        if (state == HTML_TAG && tokenType == JspLiteTokenTypes.HTML_TAG && previousNonWhitespace(tokenStart) == '<') {
+            String word = slice(tokenStart, tokenEnd);
+            if ("script".equalsIgnoreCase(word)) state = HTML_SCRIPT_TAG;
+            else if ("style".equalsIgnoreCase(word)) state = HTML_STYLE_TAG;
+        }
+    }
+
+    private void lexTagContent(char c) {
+        if (Character.isWhitespace(c)) {
+            tokenType = JspLiteTokenTypes.WHITE_SPACE;
+            tokenEnd = runWhitespace(tokenStart);
             return;
         }
         if (isNameStart(c)) {
             tokenEnd = runName(tokenStart);
-            String word = slice(tokenStart, tokenEnd);
-            if (isTagName(tokenStart)) {
-                tokenType = JspLiteTokenTypes.HTML_TAG;
-                if ("script".equalsIgnoreCase(word)) state = HTML_SCRIPT_TAG;
-                else if ("style".equalsIgnoreCase(word)) state = HTML_STYLE_TAG;
-            } else {
-                tokenType = JspLiteTokenTypes.HTML_ATTRIBUTE;
-            }
+            tokenType = isTagName(tokenStart) ? JspLiteTokenTypes.HTML_TAG : JspLiteTokenTypes.HTML_ATTRIBUTE;
             return;
         }
         tokenType = JspLiteTokenTypes.HTML_TAG;
@@ -351,7 +444,7 @@ public final class JspLiteLexer extends LexerBase {
         }
         if (c == '"' || c == '\'') {
             tokenType = JspLiteTokenTypes.HTML_STRING;
-            tokenEnd = quotedEnd(tokenStart, c);
+            tokenEnd = quotedEndBeforeBoundary(tokenStart, c, "%>");
             return;
         }
         if (c == '=' || c == '/' || c == '%' || c == '>') {
@@ -376,17 +469,18 @@ public final class JspLiteLexer extends LexerBase {
             state = SCRIPT;
             return;
         }
-        if (charAt(tokenStart) == '<' && looksLikeTagStart(tokenStart)) {
+        char c = charAt(tokenStart);
+        if (c == '<' && isTagInScript(tokenStart)) {
             tokenType = JspLiteTokenTypes.HTML_TAG;
             tokenEnd = tokenStart + 1;
             state = HTML_TAG_IN_SCRIPT;
             return;
         }
-        lexCode("</script", JspLiteTokenTypes.IDENTIFIER, CODE_KEYWORDS, TOP);
-        if (tokenType == JspLiteTokenTypes.IDENTIFIER) {
-            tokenType = classifyCodeIdentifier(tokenStart, tokenEnd);
+        if (c == '"' || c == '\'' || c == '`') {
+            openQuoted(QUOTE_SHIFT, c);
+            return;
         }
-        state = SCRIPT;
+        lexCode("</script", JspLiteTokenTypes.IDENTIFIER, CODE_KEYWORDS, SCRIPT);
     }
 
     private void lexStyle() {
@@ -423,7 +517,7 @@ public final class JspLiteLexer extends LexerBase {
         }
         if (Character.isDigit(c)) {
             tokenType = JspLiteTokenTypes.NUMBER;
-            tokenEnd = runNumber(tokenStart);
+            tokenEnd = runCssNumber(tokenStart);
             state = STYLE;
             return;
         }
@@ -453,7 +547,7 @@ public final class JspLiteLexer extends LexerBase {
         }
         if (startsWith(tokenStart, "//")) {
             tokenType = JspLiteTokenTypes.CODE_COMMENT;
-            tokenEnd = untilLineEnd(tokenStart + 2);
+            tokenEnd = lineEndBeforeBoundary(tokenStart + 2, closeMarker);
             return;
         }
         if (startsWith(tokenStart, "/*")) {
@@ -474,7 +568,7 @@ public final class JspLiteLexer extends LexerBase {
         if (isNameStart(c)) {
             tokenEnd = runCodeName(tokenStart);
             String word = slice(tokenStart, tokenEnd);
-            tokenType = keywords.contains(word) ? JspLiteTokenTypes.KEYWORD : classifyCodeIdentifier(tokenStart, tokenEnd);
+            tokenType = keywords.contains(word) && previousNonWhitespace(tokenStart) != '.' ? JspLiteTokenTypes.KEYWORD : classifyCodeIdentifier(tokenStart, tokenEnd);
             return;
         }
         tokenType = JspLiteTokenTypes.OPERATOR;
@@ -495,34 +589,50 @@ public final class JspLiteLexer extends LexerBase {
     }
 
     private IElementType classifyCssIdentifier(int from, int to) {
-        char next = nextNonWhitespace(to);
-        char prev = previousNonWhitespace(from);
-        if (next == ':' && prev != ':' && !insideCssSelector(from)) return JspLiteTokenTypes.CSS_PROPERTY;
-        if (insideCssDeclaration(from)) return JspLiteTokenTypes.CSS_VALUE;
+        if (charAt(from) == '@' || nextCssDelimiter(to) == '{') return JspLiteTokenTypes.CSS_SELECTOR;
+        boolean value = false;
+        for (int i = from - 1; i >= 0; i--) {
+            char c = buffer.charAt(i);
+            if (c == '}') {
+                int el = elStartBefore(i);
+                if (el < 0) return JspLiteTokenTypes.CSS_SELECTOR;
+                i = el;
+            } else if (c == ':') {
+                value = true;
+            } else if (c == ';' || c == '{') {
+                return value ? JspLiteTokenTypes.CSS_VALUE : JspLiteTokenTypes.CSS_PROPERTY;
+            } else if (c == '>') {
+                break;
+            }
+        }
         return JspLiteTokenTypes.CSS_SELECTOR;
     }
 
-    private boolean insideCssDeclaration(int offset) {
-        for (int i = offset - 1; i >= startOffset; i--) {
+    private char nextCssDelimiter(int offset) {
+        for (int i = offset; i < endOffset; i++) {
             char c = buffer.charAt(i);
-            if (c == ';' || c == '{') return c == ';' ? false : true;
-            if (c == '}') return false;
+            if (isElStart(i)) {
+                i = Math.max(i, untilAfter(i, "}") - 1);
+            } else if (c == ';' || c == '{' || c == '}' || c == '<') {
+                return c;
+            }
         }
-        return false;
+        return '\0';
     }
 
-    private boolean insideCssSelector(int offset) {
-        for (int i = offset - 1; i >= startOffset; i--) {
+    /** closeBrace가 EL의 끝이면 EL 시작 위치, 아니면 -1. */
+    private int elStartBefore(int closeBrace) {
+        for (int i = closeBrace - 1; i > 0; i--) {
             char c = buffer.charAt(i);
-            if (c == '{') return false;
-            if (c == '}') return true;
+            if (c == '}' || c == ';') return -1;
+            if (c == '{') return isElStart(i - 1) ? i - 1 : -1;
         }
-        return true;
+        return -1;
     }
 
     private boolean insideParameterList(int offset) {
         int depth = 0;
-        for (int i = offset - 1; i >= startOffset; i--) {
+        for (int i = offset - 1; i >= 0; i--) {
             char c = buffer.charAt(i);
             if (c == ')') depth++;
             else if (c == '(') {
@@ -573,125 +683,11 @@ public final class JspLiteLexer extends LexerBase {
 
     private int previousWordStartBefore(int offset) {
         int i = offset - 1;
-        while (i >= startOffset && Character.isWhitespace(buffer.charAt(i))) i--;
-        while (i >= startOffset && !isNamePart(buffer.charAt(i))) i--;
-        if (i < startOffset) return -1;
-        while (i >= startOffset && isNamePart(buffer.charAt(i))) i--;
+        while (i >= 0 && Character.isWhitespace(buffer.charAt(i))) i--;
+        while (i >= 0 && !isNamePart(buffer.charAt(i))) i--;
+        if (i < 0) return -1;
+        while (i >= 0 && isNamePart(buffer.charAt(i))) i--;
         return i + 1;
-    }
-
-    private int normalizeState(int value) {
-        return value >= TOP && value <= JSP_DECLARATION_IN_HTML_TAG ? value : TOP;
-    }
-
-    private int elStateFor(int currentState) {
-        switch (currentState) {
-            case SCRIPT:
-                return EL_IN_SCRIPT;
-            case STYLE:
-                return EL_IN_STYLE;
-            case HTML_TAG:
-                return EL_IN_HTML_TAG;
-            case HTML_SCRIPT_TAG:
-                return EL_IN_HTML_SCRIPT_TAG;
-            case HTML_STYLE_TAG:
-                return EL_IN_HTML_STYLE_TAG;
-            case HTML_TAG_IN_SCRIPT:
-                return EL_IN_HTML_TAG_IN_SCRIPT;
-            case HTML_TAG_IN_STYLE:
-                return EL_IN_HTML_TAG_IN_STYLE;
-            default:
-                return EL;
-        }
-    }
-
-    private int stateAfterEl(int elState) {
-        switch (elState) {
-            case EL_IN_SCRIPT:
-                return SCRIPT;
-            case EL_IN_STYLE:
-                return STYLE;
-            case EL_IN_HTML_TAG:
-                return HTML_TAG;
-            case EL_IN_HTML_SCRIPT_TAG:
-                return HTML_SCRIPT_TAG;
-            case EL_IN_HTML_STYLE_TAG:
-                return HTML_STYLE_TAG;
-            case EL_IN_HTML_TAG_IN_SCRIPT:
-                return HTML_TAG_IN_SCRIPT;
-            case EL_IN_HTML_TAG_IN_STYLE:
-                return HTML_TAG_IN_STYLE;
-            default:
-                return TOP;
-        }
-    }
-
-    private int jspStateFor(int currentState, int jspState) {
-        if (currentState == SCRIPT) {
-            switch (jspState) {
-                case JSP_DIRECTIVE:
-                    return JSP_DIRECTIVE_IN_SCRIPT;
-                case JSP_EXPRESSION:
-                    return JSP_EXPRESSION_IN_SCRIPT;
-                case JSP_DECLARATION:
-                    return JSP_DECLARATION_IN_SCRIPT;
-                default:
-                    return JSP_SCRIPTLET_IN_SCRIPT;
-            }
-        }
-        if (currentState == STYLE) {
-            switch (jspState) {
-                case JSP_DIRECTIVE:
-                    return JSP_DIRECTIVE_IN_STYLE;
-                case JSP_EXPRESSION:
-                    return JSP_EXPRESSION_IN_STYLE;
-                case JSP_DECLARATION:
-                    return JSP_DECLARATION_IN_STYLE;
-                default:
-                    return JSP_SCRIPTLET_IN_STYLE;
-            }
-        }
-        switch (currentState) {
-            case HTML_TAG:
-            case HTML_SCRIPT_TAG:
-            case HTML_STYLE_TAG:
-            case HTML_TAG_IN_SCRIPT:
-            case HTML_TAG_IN_STYLE:
-                switch (jspState) {
-                    case JSP_DIRECTIVE:
-                        return JSP_DIRECTIVE_IN_HTML_TAG;
-                    case JSP_EXPRESSION:
-                        return JSP_EXPRESSION_IN_HTML_TAG;
-                    case JSP_DECLARATION:
-                        return JSP_DECLARATION_IN_HTML_TAG;
-                    default:
-                        return JSP_SCRIPTLET_IN_HTML_TAG;
-                }
-            default:
-                return jspState;
-        }
-    }
-
-    private int stateAfterJsp(int jspState) {
-        switch (jspState) {
-            case JSP_DIRECTIVE_IN_SCRIPT:
-            case JSP_SCRIPTLET_IN_SCRIPT:
-            case JSP_EXPRESSION_IN_SCRIPT:
-            case JSP_DECLARATION_IN_SCRIPT:
-                return SCRIPT;
-            case JSP_DIRECTIVE_IN_STYLE:
-            case JSP_SCRIPTLET_IN_STYLE:
-            case JSP_EXPRESSION_IN_STYLE:
-            case JSP_DECLARATION_IN_STYLE:
-                return STYLE;
-            case JSP_DIRECTIVE_IN_HTML_TAG:
-            case JSP_SCRIPTLET_IN_HTML_TAG:
-            case JSP_EXPRESSION_IN_HTML_TAG:
-            case JSP_DECLARATION_IN_HTML_TAG:
-                return HTML_TAG;
-            default:
-                return TOP;
-        }
     }
 
     private boolean startsWith(int offset, String value) {
@@ -734,6 +730,14 @@ public final class JspLiteLexer extends LexerBase {
         return endOffset;
     }
 
+    private int lineEndBeforeBoundary(int from, String boundary) {
+        for (int i = from; i < endOffset; i++) {
+            char c = buffer.charAt(i);
+            if (c == '\n' || c == '\r' || startsWithIgnoreCase(i, boundary)) return i;
+        }
+        return endOffset;
+    }
+
     private int untilLineEnd(int from) {
         return currentLineEnd(from);
     }
@@ -756,43 +760,77 @@ public final class JspLiteLexer extends LexerBase {
         return endOffset;
     }
 
+    /** script 태그 없이 JS만 들어 있는 조각 파일(jspf 등)을 위한 줄 단위 판정. 일반 문장은 코드로 보지 않는다. */
     private boolean looksLikeBareCodeLine(int offset) {
+        if (offset >= bareLineStart && offset < bareLineEnd) return bareLineIsCode;
+
         int lineStart = offset;
-        while (lineStart > startOffset) {
-            char c = buffer.charAt(lineStart - 1);
-            if (c == '\n' || c == '\r') break;
-            lineStart--;
-        }
+        while (lineStart > 0 && buffer.charAt(lineStart - 1) != '\n' && buffer.charAt(lineStart - 1) != '\r') lineStart--;
         int lineEnd = offset;
         while (lineEnd < endOffset) {
             char c = buffer.charAt(lineEnd);
-            if (c == '\n' || c == '\r' || c == '<') break;
+            if (c == '\n' || c == '\r' || (c == '<' && !startsWith(lineEnd, "<%") && looksLikeTagStart(lineEnd))) break;
             lineEnd++;
         }
-        String line = buffer.subSequence(lineStart, lineEnd).toString().trim();
-        if (line.isEmpty()) return false;
-        if (line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")) return true;
-        if (line.startsWith("function ") || line.startsWith("var ") || line.startsWith("let ") || line.startsWith("const ")) return true;
-        if (line.equals("debugger") || line.equals("debugger;")) return true;
-        if (line.startsWith("if ") || line.startsWith("if(") || line.startsWith("for ") || line.startsWith("for(")
-                || line.startsWith("while ") || line.startsWith("while(") || line.startsWith("switch ") || line.startsWith("switch(")
-                || line.startsWith("return ") || line.startsWith("try") || line.startsWith("catch ") || line.startsWith("catch(")) {
-            return true;
-        }
-        if (line.startsWith("}") || line.startsWith("{") || line.startsWith("]") || line.endsWith(";")
-                || line.endsWith("{") || line.endsWith("}") || line.endsWith(",")) return true;
-        if (isObjectLiteralLine(line)) return true;
-        return line.contains("=") || line.contains("(") || line.contains(")") || line.contains("document.")
-                || line.contains("window.") || line.contains("console.") || line.contains("$.") || line.contains("$(");
+        String line = buffer.subSequence(lineStart, lineEnd).toString();
+        int jspEnd = line.indexOf("%>");
+        if (jspEnd >= 0 && line.lastIndexOf("<%", jspEnd) < 0) line = line.substring(jspEnd + 2);
+        line = EMBEDDED.matcher(line).replaceAll("").trim();
+        bareLineStart = offset;
+        bareLineEnd = lineEnd;
+        bareLineIsCode = BARE_CODE.matcher(line).find() && !ENTITY_END.matcher(line).find();
+        return bareLineIsCode;
     }
 
-    private boolean isObjectLiteralLine(String line) {
-        int colon = line.indexOf(':');
-        if (colon <= 0) return false;
-        String key = line.substring(0, colon).trim();
-        if (key.isEmpty()) return false;
-        if ((key.startsWith("\"") && key.endsWith("\"")) || (key.startsWith("'") && key.endsWith("'"))) return true;
-        return isNameStart(key.charAt(0)) && key.chars().allMatch(ch -> isCodeNamePart((char) ch));
+    private boolean containsLineBreak(int from, int to) {
+        for (int i = from; i < to; i++) {
+            char c = buffer.charAt(i);
+            if (c == '\n' || c == '\r') return true;
+        }
+        return false;
+    }
+
+    private boolean isElStart(int offset) {
+        return startsWith(offset, "${") || startsWith(offset, "#{");
+    }
+
+    /** EL 안의 맵 리터럴처럼 짝이 되는 '{'가 EL 시작이 아닌 경우. */
+    private boolean closesElBrace(int offset) {
+        int depth = 0;
+        for (int i = offset - 1; i > 0; i--) {
+            char c = buffer.charAt(i);
+            if (c == '}') {
+                depth++;
+            } else if (c == '{') {
+                if (isElStart(i - 1)) return false;
+                if (depth == 0) return true;
+                depth--;
+            }
+        }
+        return false;
+    }
+
+    private boolean isPrefixedTagStart(int offset) {
+        int i = offset + 1;
+        if (i < endOffset && buffer.charAt(i) == '/') i++;
+        int nameStart = i;
+        while (i < endOffset && isCodeNamePart(buffer.charAt(i))) i++;
+        return i > nameStart && i + 1 < endOffset && buffer.charAt(i) == ':' && isNameStart(buffer.charAt(i + 1));
+    }
+
+    /** script 안의 '<'가 태그인지. a<b 같은 비교식은 태그가 아니다. */
+    private boolean isTagInScript(int offset) {
+        if (!looksLikeTagStart(offset)) return false;
+        if (isPrefixedTagStart(offset)) return true;
+        if (charAt(offset + 1) == '/') return offset + 2 < endOffset && isNameStart(charAt(offset + 2));
+        char previous = previousNonWhitespace(offset);
+        return !isCodeNamePart(previous) && previous != ')' && previous != ']' && previous != '"' && previous != '\'';
+    }
+
+    private boolean isEscaped(int offset, int from) {
+        int backslashes = 0;
+        for (int i = offset - 1; i >= from && buffer.charAt(i) == '\\'; i--) backslashes++;
+        return backslashes % 2 == 1;
     }
 
     private boolean looksLikeTagStart(int offset) {
@@ -806,18 +844,9 @@ public final class JspLiteLexer extends LexerBase {
         return prev == '<' || prev == '/';
     }
 
-    private boolean isClosingTagEnd(int offset) {
-        for (int i = offset - 1; i >= startOffset; i--) {
-            char c = buffer.charAt(i);
-            if (c == '<') return i + 1 < offset && buffer.charAt(i + 1) == '/';
-            if (c == '>') return false;
-        }
-        return false;
-    }
-
     private int quotedEnd(int offset, char quote) {
         for (int i = offset + 1; i < endOffset; i++) {
-            if (buffer.charAt(i) == quote && buffer.charAt(Math.max(startOffset, i - 1)) != '\\') return i + 1;
+            if (buffer.charAt(i) == quote && !isEscaped(i, offset + 1)) return i + 1;
         }
         return endOffset;
     }
@@ -826,7 +855,7 @@ public final class JspLiteLexer extends LexerBase {
         for (int i = offset + 1; i < endOffset; i++) {
             char c = buffer.charAt(i);
             if (startsWithIgnoreCase(i, boundary)) return i;
-            if (c == quote && buffer.charAt(Math.max(startOffset, i - 1)) != '\\') return i + 1;
+            if (c == quote && !isEscaped(i, offset + 1)) return i + 1;
             if (quote != '`' && (c == '\n' || c == '\r')) return i;
         }
         return endOffset;
@@ -865,24 +894,38 @@ public final class JspLiteLexer extends LexerBase {
         int i = offset;
         while (i < endOffset) {
             char c = buffer.charAt(i);
-            if (!(isNamePart(c) || c == '.' || c == '#' || c == '%' || c == '@')) break;
+            if (!(isCodeNamePart(c) || c == '-' || c == '.' || c == '#' || c == '%' || c == '@')) break;
             i++;
         }
         return i;
     }
 
     private int runNumber(int offset) {
+        boolean hex = startsWithIgnoreCase(offset, "0x");
         int i = offset;
         while (i < endOffset) {
             char c = buffer.charAt(i);
-            if (!(Character.isDigit(c) || c == '.' || c == '_' || Character.isLetter(c) || c == '%' || c == '-')) break;
+            boolean exponentSign = !hex && (c == '-' || c == '+') && i > offset
+                    && Character.toLowerCase(buffer.charAt(i - 1)) == 'e'
+                    && i + 1 < endOffset && Character.isDigit(buffer.charAt(i + 1));
+            if (!(Character.isLetterOrDigit(c) || c == '.' || c == '_' || exponentSign)) break;
+            i++;
+        }
+        return i;
+    }
+
+    private int runCssNumber(int offset) {
+        int i = offset;
+        while (i < endOffset) {
+            char c = buffer.charAt(i);
+            if (!(Character.isLetterOrDigit(c) || c == '.' || c == '%')) break;
             i++;
         }
         return i;
     }
 
     private char previousNonWhitespace(int offset) {
-        for (int i = offset - 1; i >= startOffset; i--) {
+        for (int i = offset - 1; i >= 0; i--) {
             char c = buffer.charAt(i);
             if (!Character.isWhitespace(c)) return c;
         }
