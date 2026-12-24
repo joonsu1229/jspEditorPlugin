@@ -27,6 +27,10 @@ IntelliJ IDEA Community Edition은 Ultimate Edition처럼 JSP/Java EE 지원을 
 - `<script src="...">`로 연결된 JavaScript 파일의 함수 선언 이동
 - `Settings > Editor > Color Scheme > JSP Lite` 색상 설정 페이지 제공
 
+## 0.1.9 변경점
+
+- 이동할 대상이 이미 화면에 보이면 스크롤하지 않고 커서만 옮깁니다.
+
 ## 0.1.8 변경점
 
 - 괄호 짝과 태그 짝(`<c:if>`와 `</c:if>`)을 강조합니다.
@@ -69,7 +73,7 @@ IntelliJ IDEA Community Edition은 Ultimate Edition처럼 JSP/Java EE 지원을 
 빌드된 ZIP 파일을 IntelliJ IDEA Community Edition에 직접 설치합니다.
 
 ```text
-build\distributions\jsp-lite-intellij-plugin-0.1.8.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.9.zip
 ```
 
 설치 순서:
@@ -78,7 +82,7 @@ build\distributions\jsp-lite-intellij-plugin-0.1.8.zip
 2. `File > Settings > Plugins`로 이동합니다.
 3. 톱니바퀴 아이콘을 누릅니다.
 4. `Install Plugin from Disk...`를 선택합니다.
-5. `build\distributions\jsp-lite-intellij-plugin-0.1.8.zip`을 선택합니다.
+5. `build\distributions\jsp-lite-intellij-plugin-0.1.9.zip`을 선택합니다.
 6. IntelliJ를 재시작합니다.
 
 `.jsp` 파일이 여전히 plain text나 다른 파일 형식으로 열린다면 `Settings > Editor > File Types`에서 `*.jsp` 등록을 확인하세요. 잘못된 파일 형식에 등록되어 있으면 제거한 뒤 `JSP Lite`에 다시 추가하면 됩니다.
@@ -112,7 +116,7 @@ build\distributions\
 현재 버전의 설치 파일:
 
 ```text
-build\distributions\jsp-lite-intellij-plugin-0.1.8.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.9.zip
 ```
 
 ## 개발 환경
@@ -188,6 +192,7 @@ src/main/java/com/github/codex/jsplite/
   navigation/
     JspLiteGotoDeclarationHandler.java
     JspLiteJavaClasses.java
+    JspLiteNavigation.java
 ```
 
 ## 주의사항

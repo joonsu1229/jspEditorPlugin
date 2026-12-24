@@ -1,5 +1,6 @@
 package com.github.codex.jsplite.structure;
 
+import com.github.codex.jsplite.navigation.JspLiteNavigation;
 import com.github.codex.jsplite.structure.JspLiteStructure.Function;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.projectView.PresentationData;
@@ -13,7 +14,6 @@ import com.intellij.ide.util.treeView.smartTree.TreeElement;
 import com.intellij.lang.PsiStructureViewFactory;
 import com.intellij.navigation.ItemPresentation;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import org.jetbrains.annotations.NotNull;
@@ -116,7 +116,7 @@ public final class JspLiteStructureViewFactory implements PsiStructureViewFactor
         @Override
         public void navigate(boolean requestFocus) {
             if (!canNavigate()) return;
-            new OpenFileDescriptor(leaf.getProject(), leaf.getContainingFile().getVirtualFile(), leaf.getTextOffset()).navigate(requestFocus);
+            JspLiteNavigation.navigate(leaf.getProject(), leaf.getContainingFile().getVirtualFile(), leaf.getTextOffset(), requestFocus);
         }
 
         @Override

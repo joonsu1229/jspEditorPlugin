@@ -20,8 +20,8 @@ Community Edition 사용자가 레거시 JSP 프로젝트를 열었을 때 최�
 
 ## 현재 버전
 
-- Plugin version: `0.1.8`
-- 설치 ZIP: `build/distributions/jsp-lite-intellij-plugin-0.1.8.zip`
+- Plugin version: `0.1.9`
+- 설치 ZIP: `build/distributions/jsp-lite-intellij-plugin-0.1.9.zip`
 - 0.1.6 핵심 변경: 다크 테마 기준 단일 RGB 제거, `JBColor(light, dark)`와 IntelliJ 기본 Color Scheme fallback 사용
 
 ## 중요한 설계 원칙
@@ -207,7 +207,7 @@ include path 해석 순서: 상대 경로는 현재 파일 기준, `/...`는 `we
 생성물:
 
 ```text
-build\distributions\jsp-lite-intellij-plugin-0.1.8.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.9.zip
 ```
 
 ## 로컬 환경 의존성
@@ -273,4 +273,4 @@ Ultimate JSP 지원을 복제하지 말고, lightweight lexer/regex 기반 편�
 - [x] completion contributor 등록
 - [x] goto declaration handler 등록
 - [x] 0.1.6 테마 색상 개선
-- [x] `jsp-lite-intellij-plugin-0.1.8.zip` 빌드 완료
+- [x] `jsp-lite-intellij-plugin-0.1.9.zip` 빌드 완료

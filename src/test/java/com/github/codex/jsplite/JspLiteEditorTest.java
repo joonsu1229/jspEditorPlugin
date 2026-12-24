@@ -226,6 +226,30 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
         assertNull(gotoTarget("j.jsp", "<% User<caret>Dao d; %>"));
     }
 
+    /** 대상이 이미 화면에 보이면 스크롤 위치를 유지하고, 안 보일 때만 움직인다. */
+    public void testGotoKeepsScrollPositionWhenTargetIsVisible() {
+        String filler = "a();\n".repeat(100);
+        assertScroll("<script>\n" + filler + "$.post(url).error(function(event, request) {\n  b();\n  alert(req<caret>uest.responseText);\n});\n" + filler + "</script>",
+                "request) {", false);
+        assertScroll("<script>\nfunction far() {}\n" + filler + "fa<caret>r();\n" + filler + "</script>", "far() {", true);
+    }
+
+    private void assertScroll(String text, String target, boolean scrolls) {
+        myFixture.configureByText("t.jsp", text);
+        var editor = myFixture.getEditor();
+        com.intellij.testFramework.EditorTestUtil.setEditorVisibleSize(editor, 100, 30);
+        var scrolling = editor.getScrollingModel();
+        scrolling.disableAnimation();
+        // 커서 줄이 화면 아래쪽에 오게 둔다.
+        scrolling.scrollVertically((editor.getCaretModel().getLogicalPosition().line - 25) * editor.getLineHeight());
+        int before = scrolling.getVerticalScrollOffset();
+        myFixture.performEditorAction(IdeActions.ACTION_GOTO_DECLARATION);
+        assertEquals(editor.getDocument().getText().indexOf(target), editor.getCaretModel().getOffset());
+        int y = editor.offsetToXY(editor.getCaretModel().getOffset()).y;
+        assertTrue(scrolling.getVisibleArea().contains(0, y));
+        assertEquals(scrolls, before != scrolling.getVerticalScrollOffset());
+    }
+
     // ---- 짝 표시, 자동 닫기, 접기, 구조, 경고 ----
 
     public void testTagPairHighlight() {

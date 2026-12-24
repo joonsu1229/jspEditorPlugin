@@ -6,7 +6,6 @@ import com.github.codex.jsplite.project.JspLiteProjectFiles;
 import com.github.codex.jsplite.structure.JspLiteStructure;
 import com.intellij.codeInsight.navigation.actions.GotoDeclarationHandler;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
@@ -785,7 +784,7 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         public void navigate(boolean requestFocus) {
             VirtualFile virtualFile = file.getVirtualFile();
             if (virtualFile != null) {
-                new OpenFileDescriptor(file.getProject(), virtualFile, offset).navigate(requestFocus);
+                JspLiteNavigation.navigate(file.getProject(), virtualFile, offset, requestFocus);
             }
         }
 
