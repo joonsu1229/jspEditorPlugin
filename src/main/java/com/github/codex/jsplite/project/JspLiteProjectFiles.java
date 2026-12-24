@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
 /** JSP가 가리키는 다른 파일(include, script, taglib)을 찾는다. */
 public final class JspLiteProjectFiles {
     private static final int MAX_INCLUDED_FILES = 50;
+    private static final int MAX_INCLUDERS = 300;
     private static final Pattern INCLUDE = Pattern.compile(
             "<%@\\s*include\\b[^>]*?\\bfile\\s*=\\s*(['\"])(.*?)\\1"
                     + "|<jsp:(?:include|forward)\\b[^>]*?\\bpage\\s*=\\s*(['\"])(.*?)\\3"
@@ -44,6 +45,7 @@ public final class JspLiteProjectFiles {
     private static final Pattern DIRECTIVE = Pattern.compile("<%@\\s*(taglib|page)\\b(.*?)%>", Pattern.DOTALL);
     private static final Pattern ATTRIBUTE = Pattern.compile("([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')");
     private static final Pattern DYNAMIC_PART = Pattern.compile("[$#]\\{[^}]*}|<%.*?%>|<c:url\\b.*?/>", Pattern.DOTALL);
+    private static final Key<IncludePaths> INCLUDE_PATHS = Key.create("jsp.lite.include.paths");
     private static final Key<Facts> FACTS = Key.create("jsp.lite.facts");
 
     private JspLiteProjectFiles() {
@@ -190,6 +192,83 @@ public final class JspLiteProjectFiles {
         }
         visited.remove(root);
         return new ArrayList<>(visited);
+    }
+
+    /**
+     * 이 파일의 함수가 보이는 범위: include한 파일, 이 파일을 include하는 화면, 그 화면이 함께 include한 파일.
+     * scripts가 true면 그 파일들이 불러오는 JS도 포함한다.
+     */
+    public static @NotNull Set<VirtualFile> relatedFiles(@NotNull PsiFile file, boolean scripts) {
+        Set<VirtualFile> result = new LinkedHashSet<>(includedFiles(file));
+        VirtualFile root = virtualFile(file);
+        if (root == null) return result;
+        Project project = file.getProject();
+        Deque<VirtualFile> queue = new ArrayDeque<>();
+        queue.add(root);
+        Set<VirtualFile> includers = new LinkedHashSet<>();
+        while (!queue.isEmpty() && includers.size() < MAX_INCLUDERS) {
+            for (VirtualFile includer : directIncluders(project, queue.poll())) {
+                if (!includer.equals(root) && includers.add(includer)) queue.add(includer);
+            }
+        }
+        result.addAll(includers);
+        for (VirtualFile includer : includers) {
+            ProgressManager.checkCanceled();
+            for (String path : includePaths(includer)) {
+                VirtualFile sibling = resolve(project, includer, path);
+                if (sibling != null && !sibling.isDirectory()) result.add(sibling);
+            }
+        }
+        if (scripts) {
+            Set<VirtualFile> linked = linkedScripts(file);
+            for (VirtualFile page : result) {
+                ProgressManager.checkCanceled();
+                collectScripts(project, page, factsOf(page), linked);
+            }
+            result.addAll(linked);
+        }
+        return result;
+    }
+
+    private static List<VirtualFile> directIncluders(Project project, VirtualFile target) {
+        List<VirtualFile> result = new ArrayList<>();
+        if (DumbService.isDumb(project)) return result;
+        for (String extension : List.of("jsp", "jspf")) {
+            for (VirtualFile candidate : FilenameIndex.getAllFilesByExt(project, extension, GlobalSearchScope.projectScope(project))) {
+                ProgressManager.checkCanceled();
+                for (String path : includePaths(candidate)) {
+                    if (path.contains(target.getName()) && target.equals(resolve(project, candidate, path))) {
+                        result.add(candidate);
+                        break;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    /** 프로젝트의 모든 JSP에 대해 부르므로 렉싱 없이 경로만 뽑아 캐시한다. */
+    private static List<String> includePaths(VirtualFile file) {
+        Document document = FileDocumentManager.getInstance().getCachedDocument(file);
+        long stamp = document != null ? document.getModificationStamp() : file.getModificationStamp();
+        IncludePaths cached = file.getUserData(INCLUDE_PATHS);
+        if (cached != null && cached.stamp == stamp) return cached.paths;
+        List<Link> links = new ArrayList<>();
+        collectLinks(INCLUDE, textOf(file), links);
+        List<String> paths = new ArrayList<>();
+        for (Link link : links) if (!link.dynamic()) paths.add(link.path);
+        file.putUserData(INCLUDE_PATHS, new IncludePaths(stamp, paths));
+        return paths;
+    }
+
+    private static final class IncludePaths {
+        private final long stamp;
+        private final List<String> paths;
+
+        private IncludePaths(long stamp, List<String> paths) {
+            this.stamp = stamp;
+            this.paths = paths;
+        }
     }
 
     private static void addIncludes(Project project, VirtualFile from, Facts facts, Set<VirtualFile> visited, Deque<VirtualFile> queue) {

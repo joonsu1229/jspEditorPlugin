@@ -234,6 +234,77 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
         assertScroll("<script>\nfunction far() {}\n" + filler + "fa<caret>r();\n" + filler + "</script>", "far() {", true);
     }
 
+    /** JS 이동은 다른 플러그인이 처리하므로, 항상 가운데로 스크롤하는 이동 처리기를 흉내 내서 확인한다. */
+    public void testGotoInsideScriptFileKeepsScrollPosition() {
+        com.intellij.codeInsight.navigation.actions.GotoDeclarationHandler.EP_NAME.getPoint().registerExtension((element, offset, editor) -> {
+            PsiFile file = element == null ? null : element.getContainingFile();
+            if (file == null || !file.getName().endsWith(".js")) return null;
+            return new PsiElement[]{new com.intellij.psi.impl.FakePsiElement() {
+                @Override
+                public PsiElement getParent() {
+                    return file;
+                }
+
+                @Override
+                public void navigate(boolean requestFocus) {
+                    new com.intellij.openapi.fileEditor.OpenFileDescriptor(getProject(), file.getVirtualFile(),
+                            file.getText().indexOf("target(")).navigate(requestFocus);
+                }
+            }};
+        }, getTestRootDisposable());
+        String filler = "a();\n".repeat(100);
+        assertScriptScroll(filler + "function target() {}\na();\na();\ntar<caret>get();\n" + filler, false);
+        assertScriptScroll("function target() {}\n" + filler + "tar<caret>get();\n" + filler, true);
+    }
+
+    private void assertScriptScroll(String text, boolean scrolls) {
+        myFixture.configureByText("s.js", text);
+        var editor = myFixture.getEditor();
+        com.intellij.testFramework.EditorTestUtil.setEditorVisibleSize(editor, 100, 30);
+        var scrolling = editor.getScrollingModel();
+        scrolling.disableAnimation();
+        scrolling.scrollVertically((editor.getCaretModel().getLogicalPosition().line - 25) * editor.getLineHeight());
+        int before = scrolling.getVerticalScrollOffset();
+        myFixture.performEditorAction(IdeActions.ACTION_GOTO_DECLARATION);
+        com.intellij.testFramework.PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue();
+        assertEquals(text.indexOf("target("), editor.getCaretModel().getOffset());
+        assertEquals(scrolls, before != scrolling.getVerticalScrollOffset());
+    }
+
+    // ---- 호출한 곳 찾기 ----
+
+    public void testUsagesInSameFile() {
+        assertUsages("u1.jsp", "<a onclick=\"save('${x}')\">save()</a>\n<script>\nfunction sa<caret>ve(a) { save2(); }\n// save();\nsave(1);\n"
+                        + "$('#a').click(save);\nform.save();\nvar h = '<a onclick=\"save(2)\">';\nif (save(3)) { }\n</script>\n${save}\n<% save(); %>",
+                "u1.jsp:1", "u1.jsp:5", "u1.jsp:6", "u1.jsp:8", "u1.jsp:9");
+    }
+
+    public void testUsagesOfAssignedAndObjectFunctions() {
+        assertUsages("u2.jsp", "<script>\nsa<caret>ve = function(a) { };\nsave(1);\n</script>", "u2.jsp:3");
+        assertUsages("u3.jsp", "<script>\nvar other = { save : function() {} };\nvar form = { sa<caret>ve : function() {}, b : function() { this.save(); } };\n"
+                + "form.save();\nother.save();\nsave();\n</script>", "u3.jsp:3", "u3.jsp:4");
+        assertUsages("u4.jsp", "<script>\napp.form.sa<caret>ve = function() {};\napp.form.save();\nb.save();\n</script>", "u4.jsp:3");
+        assertUsages("u5.jsp", "<script>\n$.ajax({ suc<caret>cess : function() {} });\na.success();\n</script>");
+        assertUsages("u6.jsp", "<%! String es<caret>c(String a) { return a; } %>\n<%= esc(\"b\") %>\n<script>\nesc();\n</script>", "u6.jsp:2");
+    }
+
+    public void testUsagesAcrossIncludedPagesAndScripts() {
+        myFixture.addFileToProject("webapp/js/page.js", "function init() {\n  common();\n}");
+        myFixture.addFileToProject("webapp/list.jsp", "<%@ include file=\"/inc/common.jsp\" %>\n<jsp:include page=\"/inc/body.jsp\"/>\n"
+                + "<script src=\"/js/page.js\"></script>\n<script>\ncommon();\n</script>");
+        myFixture.addFileToProject("webapp/inc/body.jsp", "<a onclick=\"common()\">a</a>");
+        myFixture.addFileToProject("webapp/unrelated.jsp", "<script>\nfunction common() {}\ncommon();\n</script>");
+        assertUsages("webapp/inc/common.jsp", "<script>\nfunction com<caret>mon() {}\n</script>", "list.jsp:5", "body.jsp:1", "page.js:2");
+    }
+
+    private void assertUsages(String path, String text, String... locations) {
+        gotoFile(path, text);
+        PsiElement[] targets = GotoDeclarationAction.findAllTargetElements(getProject(), myFixture.getEditor(), myFixture.getCaretOffset());
+        List<String> actual = new java.util.ArrayList<>();
+        for (PsiElement target : targets) actual.add(((com.intellij.navigation.NavigationItem) target).getPresentation().getLocationString());
+        assertEquals(List.of(locations), actual);
+    }
+
     private void assertScroll(String text, String target, boolean scrolls) {
         myFixture.configureByText("t.jsp", text);
         var editor = myFixture.getEditor();

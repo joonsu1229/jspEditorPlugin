@@ -15,7 +15,8 @@ public final class JspLiteLexer extends LexerBase {
     private static final int HTML_TAG = 1;
     private static final int HTML_SCRIPT_TAG = 2;
     private static final int HTML_STYLE_TAG = 3;
-    private static final int SCRIPT = 4;
+    /** .js 파일처럼 처음부터 스크립트인 텍스트의 시작 상태로도 쓴다. */
+    public static final int SCRIPT = 4;
     private static final int STYLE = 5;
     private static final int HTML_TAG_IN_SCRIPT = 6;
     private static final int HTML_TAG_IN_STYLE = 7;

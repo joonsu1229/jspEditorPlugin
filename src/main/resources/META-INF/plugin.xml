@@ -72,4 +72,9 @@
                 implementation="com.github.codex.jsplite.navigation.JspLiteGotoDeclarationHandler"/>
 
     </extensions>
+
+    <applicationListeners>
+        <listener topic="com.intellij.openapi.actionSystem.ex.AnActionListener"
+                  class="com.github.codex.jsplite.navigation.JspLiteScriptScrollKeeper"/>
+    </applicationListeners>
 </idea-plugin>

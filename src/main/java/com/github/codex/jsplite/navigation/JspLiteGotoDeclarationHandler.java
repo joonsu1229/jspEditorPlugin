@@ -20,14 +20,17 @@ import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.util.PsiUtilCore;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandler {
     private static final long SEARCH_TIMEOUT_NANOS = 5_000_000_000L;
+    private static final int MAX_PRESENTABLE_LENGTH = 100;
     private static final int ATTRIBUTE_SCAN_LIMIT = 500;
     private static final Pattern SCRIPT_ATTRIBUTE = Pattern.compile(
             "\\son[a-z]+\\s*=\\s*(['\"])|\\shref\\s*=\\s*(['\"])\\s*javascript:",
@@ -71,9 +74,14 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         if (linked != null) return new PsiElement[]{linked};
 
         // 주석을 지운 텍스트로 찾아야 주석 처리된 옛 함수로 이동하지 않는다.
-        String text = JspLiteStructure.of(file).textWithoutComments();
+        JspLiteStructure structure = JspLiteStructure.of(file);
+        String text = structure.textWithoutComments();
         Area area = areaAt(text, sourceElement, offset);
         if (area == Area.NONE) return null;
+        for (JspLiteStructure.Function function : structure.functions()) {
+            // 선언 위에서는 반대로 호출한 곳을 보여준다.
+            if (offset >= function.nameOffset() && offset <= function.nameOffset() + function.name().length()) return usagesOf(file, text, function);
+        }
         if (area == Area.JAVA || area == Area.IMPORT) {
             VirtualFile javaClass = JspLiteJavaClasses.find(file, text, offset);
             PsiFile target = javaClass == null ? null : PsiManager.getInstance(file.getProject()).findFile(javaClass);
@@ -95,6 +103,20 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         boolean searchScripts = area == Area.SCRIPT || area == Area.STRING;
         PsiElement externalTarget = externalDeclaration(file, symbol.owner(), symbol.lookupName(), searchScripts, deadline);
         return externalTarget == null ? null : new PsiElement[]{externalTarget};
+    }
+
+    private static PsiElement @Nullable [] usagesOf(PsiFile file, String text, JspLiteStructure.Function function) {
+        List<PsiElement> targets = new ArrayList<>();
+        PsiManager psiManager = PsiManager.getInstance(file.getProject());
+        VirtualFile current = JspLiteProjectFiles.virtualFile(file);
+        for (JspLiteUsages.Usage usage : JspLiteUsages.find(file, text, function, System.nanoTime() + SEARCH_TIMEOUT_NANOS)) {
+            PsiFile usageFile = usage.file().equals(current) ? file : psiManager.findFile(usage.file());
+            if (usageFile != null) {
+                targets.add(new OffsetNavigationElement(usageFile, usage.offset(), function.name(), usage.lineText(),
+                        usage.file().getName() + ":" + usage.line()));
+            }
+        }
+        return targets.isEmpty() ? null : targets.toArray(PsiElement.EMPTY_ARRAY);
     }
 
     private enum Area { NONE, SCRIPT, STRING, JAVA, IMPORT, EL }
@@ -123,7 +145,7 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
     }
 
     /** onclick="..." 또는 href="javascript:..." 안인지. */
-    private static boolean isScriptAttribute(String text, int offset) {
+    static boolean isScriptAttribute(String text, int offset) {
         int tagStart = Math.max(text.lastIndexOf('<', offset), 0);
         // 속성값 안에 JSP/EL이 섞이면 '<'가 태그 시작이 아닐 수 있어 조금 더 앞에서부터 본다.
         int from = Math.max(0, tagStart - ATTRIBUTE_SCAN_LIMIT);
@@ -526,7 +548,7 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         return -1;
     }
 
-    private static int directMethodOffset(String text, int openBrace, String name, long deadline) {
+    static int directMethodOffset(String text, int openBrace, String name, long deadline) {
         int depth = 0;
         for (int i = openBrace; i < text.length(); i++) {
             if ((i & 1023) == 0 && timedOut(deadline)) return -1;
@@ -615,7 +637,7 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
     }
 
     /** 사용자가 입력을 시작하면 IDE가 검색을 취소할 수 있도록 취소 여부도 함께 확인한다. */
-    private static boolean timedOut(long deadline) {
+    static boolean timedOut(long deadline) {
         ProgressManager.checkCanceled();
         return System.nanoTime() >= deadline;
     }
@@ -758,11 +780,29 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         private final PsiFile file;
         private final int offset;
         private final String name;
+        private final String presentableText;
+        private final String location;
 
         private OffsetNavigationElement(PsiFile file, int offset, String name) {
+            this(file, offset, name, name, file.getName());
+        }
+
+        private OffsetNavigationElement(PsiFile file, int offset, String name, String presentableText, String location) {
             this.file = file;
             this.offset = offset;
             this.name = name;
+            this.presentableText = presentableText;
+            this.location = location;
+        }
+
+        @Override
+        public String getPresentableText() {
+            return presentableText.length() > MAX_PRESENTABLE_LENGTH ? presentableText.substring(0, MAX_PRESENTABLE_LENGTH) + "..." : presentableText;
+        }
+
+        @Override
+        public String getLocationString() {
+            return location;
         }
 
         @Override
