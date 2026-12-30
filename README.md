@@ -27,6 +27,16 @@ IntelliJ IDEA Community Edition은 Ultimate Edition처럼 JSP/Java EE 지원을 
 - `<script src="...">`로 연결된 JavaScript 파일의 함수 선언 이동
 - `Settings > Editor > Color Scheme > JSP Lite` 색상 설정 페이지 제공
 
+## 0.1.12 변경점
+
+- `<script>`와 `onclick` 등에서 JS 함수 이름을 자동완성합니다. `iKEP.`처럼 객체 이름을 쓰면 그 객체의 함수만 보여줍니다.
+- `<spring:message>`, `<fmt:message>` 등의 메시지 키에서 `.properties`로 이동하고, 없는 키를 경고합니다.
+- `class="..."`의 이름에서 CSS 선언으로 이동합니다.
+- `${user}`의 `user`에서 컨트롤러의 `addAttribute("user", ...)`로 이동합니다.
+- include한 파일이 없거나 자기 자신이면 경고합니다.
+- 이스케이프 없이 출력되는 EL을 경고하고 고쳐 줍니다. 기본으로 꺼져 있으며 `Settings > Editor > Inspections > JSP Lite`에서 켤 수 있습니다.
+- 0.1.8부터 IntelliJ 2022.2에 없는 API를 써서 코드 접기에서 오류가 날 수 있던 문제를 고쳤습니다.
+
 ## 0.1.11 변경점
 
 - 0.1.7부터 `iKEP.showDialog(...)`처럼 다른 JS 파일에 있는 함수로 이동하지 못하던 문제를 고쳤습니다. JS 정규식 안의 `/*`, `//`, 따옴표를 주석이나 문자열로 잘못 보던 것이 원인입니다.
@@ -82,7 +92,7 @@ IntelliJ IDEA Community Edition은 Ultimate Edition처럼 JSP/Java EE 지원을 
 빌드된 ZIP 파일을 IntelliJ IDEA Community Edition에 직접 설치합니다.
 
 ```text
-build\distributions\jsp-lite-intellij-plugin-0.1.11.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.12.zip
 ```
 
 설치 순서:
@@ -91,7 +101,7 @@ build\distributions\jsp-lite-intellij-plugin-0.1.11.zip
 2. `File > Settings > Plugins`로 이동합니다.
 3. 톱니바퀴 아이콘을 누릅니다.
 4. `Install Plugin from Disk...`를 선택합니다.
-5. `build\distributions\jsp-lite-intellij-plugin-0.1.11.zip`을 선택합니다.
+5. `build\distributions\jsp-lite-intellij-plugin-0.1.12.zip`을 선택합니다.
 6. IntelliJ를 재시작합니다.
 
 `.jsp` 파일이 여전히 plain text나 다른 파일 형식으로 열린다면 `Settings > Editor > File Types`에서 `*.jsp` 등록을 확인하세요. 잘못된 파일 형식에 등록되어 있으면 제거한 뒤 `JSP Lite`에 다시 추가하면 됩니다.
@@ -125,7 +135,7 @@ build\distributions\
 현재 버전의 설치 파일:
 
 ```text
-build\distributions\jsp-lite-intellij-plugin-0.1.11.zip
+build\distributions\jsp-lite-intellij-plugin-0.1.12.zip
 ```
 
 ## 개발 환경

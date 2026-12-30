@@ -305,6 +305,105 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
         assertEquals(file.getVirtualFile(), target.getContainingFile().getVirtualFile());
     }
 
+    // ---- 0.1.12 ----
+
+    public void testCompleteScriptFunctions() {
+        myFixture.addFileToProject("webapp/js/lib.js", "function libSave() {}\nvar iKEP = {};\niKEP.showDialog = function(o) {};\n"
+                + "iKEP.showPopup = function() {};\nvar form = { check : function() {}, reset() { } };\n$.ajax({ success : function() {} });");
+        String page = "<script src=\"/js/lib.js\"></script>\n<script>\nfunction libLocal() {}\n";
+        assertItems("webapp/f1.jsp", page + "lib<caret>\n</script>", "libSave", "libLocal");
+        assertItems("webapp/f2.jsp", page + "iKEP.<caret>\n</script>", "showDialog", "showPopup");
+        assertFalse(myFixture.getLookupElementStrings().contains("libSave"));
+        assertItems("webapp/f3.jsp", page + "form.<caret>\n</script>", "check", "reset");
+        assertItems("webapp/f4.jsp", page + "</script><a onclick=\"lib<caret>\">a</a>", "libSave", "libLocal");
+        assertItems("webapp/f5.jsp", "<script>\niKEP.<caret>\n</script>", "showDialog", "showPopup");
+        assertNoItem("webapp/f6.jsp", page + "s<caret>\n</script>", "success");
+        assertNoItem("webapp/f7.jsp", page + "</script><% l<caret> %>", "libSave");
+        assertNoItem("webapp/f8.jsp", page + "</script><a title=\"l<caret>\">a</a>", "libSave");
+
+        gotoFile("webapp/f9.jsp", page + "libSa<caret>\n</script>");
+        myFixture.completeBasic();
+        assertTrue(myFixture.getEditor().getDocument().getText(), myFixture.getEditor().getDocument().getText().contains("libSave()\n"));
+    }
+
+    private void assertNoItem(String path, String text, String item) {
+        gotoFile(path, text);
+        myFixture.completeBasic();
+        List<String> actual = myFixture.getLookupElementStrings();
+        assertFalse(item, actual != null && actual.contains(item));
+        assertFalse(myFixture.getEditor().getDocument().getText().contains(item + "()"));
+    }
+
+    public void testGotoMessageKey() {
+        myFixture.addFileToProject("src/messages_ko.properties", "# ui.a=x\nui.long = a\\\n ui.a=y\nui.a=A\nui.list.title : T");
+        myFixture.addFileToProject("src/messages_en.properties", "ui.a=A");
+        assertTargets("webapp/m1.jsp", "<spring:message code=\"ui<caret>.a\"/>", "messages_en.properties:1", "messages_ko.properties:4");
+        assertTargets("webapp/m2.jsp", "<c:set var=\"pre\" value=\"ui.list\"/>\n<script>\nvar a = \"<ikep4j:message pre='${pre}' key='ti<caret>tle'/>\";\n</script>",
+                "messages_ko.properties:5");
+        myFixture.addFileToProject("webapp/outer.jsp", "<c:set var=\"outer\" value=\"ui.list\"/><%@ include file=\"/m3.jsp\" %>");
+        assertTargets("webapp/m3.jsp", "<ikep4j:message pre=\"${outer}\" key=\"ti<caret>tle\"/>", "messages_ko.properties:5");
+    }
+
+    public void testMissingMessageKeyWarning() {
+        myFixture.addFileToProject("src/m.properties", "ui.a=A\nui.list.title=T");
+        myFixture.enableInspections(new com.github.codex.jsplite.inspection.JspLiteMessageKeyInspection());
+        assertWarnings("<spring:message code=\"ui.a\"/><spring:message code=\"ui.b\"/><spring:message code=\"ui.c\" text=\"c\"/>"
+                + "<spring:message code=\"db.a\"/><spring:message code=\"ui.${x}\"/><fmt:message key='ui.d'/>", "ui.b", "ui.d");
+        assertWarnings("<c:set var=\"p\" value=\"ui.list\"/><ikep4j:message pre=\"${p}\" key=\"title\"/><ikep4j:message pre=\"${p}\" key=\"name\"/>"
+                + "<ikep4j:message pre=\"${unknown}\" key=\"name\"/>", "name");
+    }
+
+    public void testGotoCssClass() {
+        myFixture.addFileToProject("webapp/css/a.css", "/* .btn */\n.btn-on { }\ndiv .btn, a { background: url(x.btn); }");
+        myFixture.addFileToProject("webapp/css/other.css", ".btn {}\n.only { }");
+        String link = "<link href=\"/css/a.css\" rel=\"stylesheet\">\n";
+        assertTargets("webapp/s1.jsp", link + "<a class=\"x b<caret>tn\">a</a>", "a.css:3");
+        assertTargets("webapp/s2.jsp", link + "<style>\n.btn { }\n</style>\n<a class='b<caret>tn'>a</a>", "s2.jsp:3", "a.css:3");
+        assertTargets("webapp/s3.jsp", link + "<a class=\"on<caret>ly\">a</a>", "other.css:2");
+        assertTargets("webapp/s4.jsp", link + "<a title=\"on<caret>ly\">a</a>");
+    }
+
+    public void testGotoModelAttribute() {
+        myFixture.addFileToProject("src/AController.java", "class AController {\n void a(Model m) {\n  m.addAttribute(\"user\", 1);\n  return \"user/list\";\n }\n}");
+        myFixture.addFileToProject("src/BController.java", "class BController {\n void a() {\n  mav.addObject(\"user\", 1); mav.addObject(\"other\", 1);\n }\n}");
+        assertTargets("webapp/user/list.jsp", "<p>${us<caret>er.name}</p>", "AController.java:3");
+        assertTargets("webapp/x/x.jsp", "<p>${oth<caret>er}</p>", "BController.java:3");
+        assertTargets("webapp/x/y.jsp", "<c:set var=\"other\" value=\"1\"/>\n<p>${oth<caret>er}</p>", "y.jsp");
+    }
+
+    public void testIncludeWarnings() {
+        myFixture.addFileToProject("webapp/inc/a.jsp", "a");
+        myFixture.enableInspections(new com.github.codex.jsplite.inspection.JspLiteIncludeInspection());
+        var file = myFixture.addFileToProject("webapp/w.jsp", "<%@ include file=\"/inc/a.jsp\" %><%@ include file=\"/inc/none.jsp\" %><%@ include file=\"w.jsp\" %>"
+                + "<jsp:include page=\"/list.do\"/><jsp:include page=\"${p}/b.jsp\"/><jsp:include page=\"/inc/a.jsp?x=1\"/>");
+        myFixture.configureFromExistingVirtualFile(file.getVirtualFile());
+        assertEquals(List.of("/inc/none.jsp", "w.jsp"), warnings());
+    }
+
+    public void testUnescapedElWarningAndFix() {
+        myFixture.enableInspections(new com.github.codex.jsplite.inspection.JspLiteUnescapedElInspection());
+        String taglib = "<%@ taglib prefix=\"c\" uri=\"http://java.sun.com/jsp/jstl/core\" %>\n";
+        assertWarnings(taglib + "<p>${user.name}</p><input value=\"${user.id}\"><c:out value=\"${a}\"/><c:if test=\"${b}\">x</c:if>${empty c}${fn:escapeXml(d)}"
+                + "${pageContext.request.contextPath}<c:set var=\"ctx\" value=\"/a\"/>${ctx}${s.index}\n<script>var a = '${e}';</script><%-- ${f} --%>",
+                "${user.name}", "${user.id}");
+        myFixture.configureByText("t.jsp", taglib + "<p>${us<caret>er.name}</p>");
+        myFixture.doHighlighting();
+        myFixture.launchAction(myFixture.findSingleIntention("<c:out"));
+        myFixture.checkResult(taglib + "<p><c:out value=\"${user.name}\"/></p>");
+    }
+
+    private void assertTargets(String path, String text, String... locations) {
+        gotoFile(path, text);
+        List<String> actual = new java.util.ArrayList<>();
+        for (PsiElement target : GotoDeclarationAction.findAllTargetElements(getProject(), myFixture.getEditor(), myFixture.getCaretOffset())) {
+            actual.add(((com.intellij.navigation.NavigationItem) target).getPresentation().getLocationString());
+        }
+        actual.sort(null);
+        List<String> expected = new java.util.ArrayList<>(List.of(locations));
+        expected.sort(null);
+        assertEquals(expected, actual);
+    }
+
     // ---- 호출한 곳 찾기 ----
 
     public void testUsagesInSameFile() {
@@ -443,9 +542,13 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
 
     private void assertWarnings(String text, String... names) {
         myFixture.configureByText("t.jsp", text);
+        assertEquals(List.of(names), warnings());
+    }
+
+    private List<String> warnings() {
         List<String> actual = new java.util.ArrayList<>();
         for (var info : myFixture.doHighlighting(com.intellij.lang.annotation.HighlightSeverity.WARNING)) actual.add(info.getText());
-        assertEquals(List.of(names), actual);
+        return actual;
     }
 
     private void assertItems(String path, String text, String... items) {

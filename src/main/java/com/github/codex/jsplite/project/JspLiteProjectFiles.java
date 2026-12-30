@@ -9,6 +9,7 @@ import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectUtil;
 import com.intellij.openapi.util.Key;
+import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.search.FilenameIndex;
@@ -42,10 +43,13 @@ public final class JspLiteProjectFiles {
             "<script\\b[^>]*?\\bsrc\\s*=\\s*(['\"])(.*?)\\1|<link\\b[^>]*?\\bhref\\s*=\\s*(['\"])(.*?)\\3",
             Pattern.CASE_INSENSITIVE
     );
+    private static final Pattern SET = Pattern.compile("<c:set\\b((?:[^>\"']++|\"[^\"]*\"|'[^']*')*+)");
     private static final Pattern DIRECTIVE = Pattern.compile("<%@\\s*(taglib|page)\\b(.*?)%>", Pattern.DOTALL);
     private static final Pattern ATTRIBUTE = Pattern.compile("([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')");
     private static final Pattern DYNAMIC_PART = Pattern.compile("[$#]\\{[^}]*}|<%.*?%>|<c:url\\b.*?/>", Pattern.DOTALL);
     private static final Key<IncludePaths> INCLUDE_PATHS = Key.create("jsp.lite.include.paths");
+    private static final Pattern PAGE = Pattern.compile("\\.(?:jspf?|jspx|html?|tagx?)$", Pattern.CASE_INSENSITIVE);
+    private static final Key<Functions> FUNCTIONS = Key.create("jsp.lite.functions");
     private static final Key<Facts> FACTS = Key.create("jsp.lite.facts");
 
     private JspLiteProjectFiles() {
@@ -58,6 +62,8 @@ public final class JspLiteProjectFiles {
         private final List<Link> resources = new ArrayList<>();
         private final List<Taglib> taglibs = new ArrayList<>();
         private final List<String> imports = new ArrayList<>();
+        /** c:set으로 정한 고정 값. */
+        private final Map<String, String> variables = new LinkedHashMap<>();
 
         private Facts(long stamp) {
             this.stamp = stamp;
@@ -86,6 +92,10 @@ public final class JspLiteProjectFiles {
 
         public String path() {
             return path;
+        }
+
+        public TextRange range() {
+            return TextRange.create(start, end);
         }
 
         public boolean contains(int offset) {
@@ -141,6 +151,11 @@ public final class JspLiteProjectFiles {
         Facts facts = new Facts(stamp);
         collectLinks(INCLUDE, text, facts.includes);
         collectLinks(RESOURCE, text, facts.resources);
+        Matcher set = SET.matcher(text);
+        while (set.find()) {
+            Map<String, String> attributes = attributes(set.group(1));
+            if (attributes.containsKey("var") && attributes.containsKey("value")) facts.variables.put(attributes.get("var"), attributes.get("value"));
+        }
         Matcher directive = DIRECTIVE.matcher(text);
         while (directive.find()) {
             Map<String, String> attributes = attributes(directive.group(2));
@@ -295,6 +310,65 @@ public final class JspLiteProjectFiles {
         return result;
     }
 
+    /** 현재 파일과 include된 파일에서 c:set으로 정한 값. */
+    public static @NotNull Map<String, String> variables(@NotNull PsiFile file) {
+        Map<String, String> result = new LinkedHashMap<>(factsOf(file).variables);
+        for (VirtualFile included : includedFiles(file)) factsOf(included).variables.forEach(result::putIfAbsent);
+        return result;
+    }
+
+    /** 이 파일을 include하는 화면까지 포함한 c:set 값. 프로젝트를 훑으므로 이동할 때만 쓴다. */
+    public static @NotNull Map<String, String> relatedVariables(@NotNull PsiFile file) {
+        Map<String, String> result = variables(file);
+        for (VirtualFile related : relatedFiles(file, false)) factsOf(related).variables.forEach(result::putIfAbsent);
+        return result;
+    }
+
+    /** 현재 파일과 include된 파일이 불러오는 .css 파일. */
+    public static @NotNull Set<VirtualFile> linkedStyles(@NotNull PsiFile file) {
+        Set<VirtualFile> result = new LinkedHashSet<>();
+        VirtualFile root = virtualFile(file);
+        if (root == null) return result;
+        collectResources(file.getProject(), root, factsOf(file), ".css", result);
+        for (VirtualFile included : includedFiles(file)) collectResources(file.getProject(), included, factsOf(included), ".css", result);
+        return result;
+    }
+
+    /** 정적인 JSP/HTML 경로인데 프로젝트 어디에도 없는지. 확실하지 않으면 false. */
+    public static boolean isMissingPage(@NotNull Project project, @NotNull VirtualFile from, @NotNull String path) {
+        String normalized = stripQuery(path.trim().replace('\\', '/'));
+        if (!PAGE.matcher(normalized).find() || DumbService.isDumb(project) || resolve(project, from, normalized) != null) return false;
+        if (normalized.startsWith("/") && webRoots(from).isEmpty()) return false;
+        // 다른 모듈의 웹 루트에 있으면 배포할 때 합쳐질 수 있다.
+        String suffix = "/" + stripLeadingSlashes(normalized);
+        for (VirtualFile file : FilenameIndex.getVirtualFilesByName(suffix.substring(suffix.lastIndexOf('/') + 1), GlobalSearchScope.projectScope(project))) {
+            if (file.getPath().endsWith(suffix)) return false;
+        }
+        return true;
+    }
+
+    /** 스크립트 파일의 함수 목록. 파일이 바뀌기 전까지 다시 계산하지 않는다. */
+    public static @NotNull List<JspLiteStructure.Function> functionsOf(@NotNull VirtualFile file) {
+        Document document = FileDocumentManager.getInstance().getCachedDocument(file);
+        long stamp = document != null ? document.getModificationStamp() : file.getModificationStamp();
+        Functions cached = file.getUserData(FUNCTIONS);
+        if (cached != null && cached.stamp == stamp) return cached.functions;
+        String text = textOf(file);
+        List<JspLiteStructure.Function> functions = (file.getName().endsWith(".js") ? JspLiteStructure.ofScript(text) : JspLiteStructure.of(text)).functions();
+        file.putUserData(FUNCTIONS, new Functions(stamp, functions));
+        return functions;
+    }
+
+    private static final class Functions {
+        private final long stamp;
+        private final List<JspLiteStructure.Function> functions;
+
+        private Functions(long stamp, List<JspLiteStructure.Function> functions) {
+            this.stamp = stamp;
+            this.functions = functions;
+        }
+    }
+
     /** 현재 파일과 include된 파일이 불러오는 .js 파일. */
     public static @NotNull Set<VirtualFile> linkedScripts(@NotNull PsiFile file) {
         Set<VirtualFile> result = new LinkedHashSet<>();
@@ -306,9 +380,13 @@ public final class JspLiteProjectFiles {
     }
 
     private static void collectScripts(Project project, VirtualFile from, Facts facts, Set<VirtualFile> result) {
+        collectResources(project, from, facts, ".js", result);
+    }
+
+    private static void collectResources(Project project, VirtualFile from, Facts facts, String extension, Set<VirtualFile> result) {
         for (Link link : facts.resources) {
             VirtualFile target = resolveResource(project, from, link.path);
-            if (target != null && target.getName().endsWith(".js")) result.add(target);
+            if (target != null && target.getName().endsWith(extension)) result.add(target);
         }
     }
 

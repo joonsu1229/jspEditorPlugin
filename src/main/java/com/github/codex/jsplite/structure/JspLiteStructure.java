@@ -71,9 +71,18 @@ public final class JspLiteStructure {
     }
 
     public static @NotNull JspLiteStructure of(@NotNull CharSequence text) {
+        return of(text, 0);
+    }
+
+    /** .js 파일처럼 처음부터 스크립트인 텍스트. */
+    public static @NotNull JspLiteStructure ofScript(@NotNull CharSequence text) {
+        return of(text, JspLiteLexer.SCRIPT);
+    }
+
+    private static JspLiteStructure of(CharSequence text, int state) {
         Builder builder = new Builder(text);
         JspLiteLexer lexer = new JspLiteLexer();
-        lexer.start(text, 0, text.length(), 0);
+        lexer.start(text, 0, text.length(), state);
         while (lexer.getTokenType() != null) {
             builder.add(lexer.getTokenType(), lexer.getTokenStart(), lexer.getTokenEnd());
             lexer.advance();
@@ -192,9 +201,11 @@ public final class JspLiteStructure {
         private final int nameOffset;
         private final int bodyStart;
         private final boolean java;
+        private final String owner;
         private int bodyEnd = -1;
 
-        private Function(String name, int nameOffset, int bodyStart, boolean java) {
+        private Function(String name, int nameOffset, int bodyStart, boolean java, String owner) {
+            this.owner = owner;
             this.name = name;
             this.nameOffset = nameOffset;
             this.bodyStart = bodyStart;
@@ -207,6 +218,11 @@ public final class JspLiteStructure {
 
         public int nameOffset() {
             return nameOffset;
+        }
+
+        /** app.save면 "app". 전역 함수면 null, 이름 없는 객체의 콜백이면 빈 문자열. */
+        public @Nullable String owner() {
+            return owner;
         }
 
         public boolean java() {
@@ -252,7 +268,7 @@ public final class JspLiteStructure {
             } else if (type == JspLiteTokenTypes.LBRACE) {
                 Function function = functionBefore(start);
                 if (function != null) functions.add(function);
-                braces.push(function != null ? function : new Function("", start, start, java));
+                braces.push(function != null ? function : new Function(objectName(), start, start, java, null));
             } else if (type == JspLiteTokenTypes.RBRACE && !braces.isEmpty()) {
                 braces.pop().bodyEnd = end;
             }
@@ -278,20 +294,37 @@ public final class JspLiteStructure {
             if (arrow || is(beforeParams, "function")) {
                 if (!arrow) beforeParams--;
                 if (is(beforeParams, "async")) beforeParams--;
-                return is(beforeParams, "=") || is(beforeParams, ":") ? function(beforeParams - 1, brace) : null;
+                return is(beforeParams, "=") || is(beforeParams, ":") ? function(beforeParams - 1, brace, is(beforeParams, ":")) : null;
             }
             if (!isName(beforeParams)) return null;
             int previous = beforeParams - 1;
-            if (is(previous, "function")) return function(beforeParams, brace);
+            if (is(previous, "function")) return function(beforeParams, brace, false);
             boolean declaration = java
                     ? isName(previous) || type(previous) == JspLiteTokenTypes.KEYWORD && !is(previous, "new")
                         && !is(previous, "return") && !is(previous, "else") || is(previous, ">") || is(previous, "]")
                     : is(previous, "{") || is(previous, ",") || is(previous, "}") || is(previous, "get") || is(previous, "set")
                         || is(previous, "async") || is(previous, "static");
-            return declaration ? function(beforeParams, brace) : null;
+            return declaration ? function(beforeParams, brace, !java) : null;
         }
 
-        private @Nullable Function function(int nameIndex, int brace) {
+        /** form = { 또는 form : { 처럼 이름 붙은 객체의 '{'면 그 이름. */
+        private String objectName() {
+            int last = types.size() - 1;
+            if (java || !is(last, "=") && !is(last, ":") || !isName(last - 1)) return "";
+            return ranges.get(last - 1).subSequence(text).toString();
+        }
+
+        private @Nullable String ownerOf(int nameIndex, boolean member) {
+            if (java) return null;
+            if (member) return braces.isEmpty() ? "" : braces.peek().name;
+            if (!is(nameIndex - 1, ".") || !isName(nameIndex - 2) && type(nameIndex - 2) != JspLiteTokenTypes.KEYWORD) {
+                return is(nameIndex - 1, ".") ? "" : null;
+            }
+            String owner = ranges.get(nameIndex - 2).subSequence(text).toString();
+            return "window".equals(owner) ? null : owner;
+        }
+
+        private @Nullable Function function(int nameIndex, int brace, boolean member) {
             TextRange range = nameIndex < 0 ? null : ranges.get(nameIndex);
             if (range == null) return null;
             if (type(nameIndex) == JspLiteTokenTypes.STRING && range.getLength() > 2) {
@@ -299,7 +332,7 @@ public final class JspLiteStructure {
             } else if (!isName(nameIndex)) {
                 return null;
             }
-            return new Function(range.subSequence(text).toString(), range.getStartOffset(), brace, java);
+            return new Function(range.subSequence(text).toString(), range.getStartOffset(), brace, java, ownerOf(nameIndex, member));
         }
 
         private boolean isName(int index) {

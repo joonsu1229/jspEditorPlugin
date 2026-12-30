@@ -18,9 +18,11 @@ import java.util.List;
 
 /** 여러 줄에 걸친 함수, 스크립틀릿, 주석, script/style, 커스텀 태그를 접는다. */
 public final class JspLiteFoldingBuilder extends FoldingBuilderEx implements DumbAware {
+    /** FoldingDescriptor.EMPTY_ARRAY는 IntelliJ 2022.2에 없다. */
+    private static final FoldingDescriptor[] NO_DESCRIPTORS = new FoldingDescriptor[0];
     @Override
     public FoldingDescriptor @NotNull [] buildFoldRegions(@NotNull PsiElement root, @NotNull Document document, boolean quick) {
-        if (!(root instanceof PsiFile)) return FoldingDescriptor.EMPTY_ARRAY;
+        if (!(root instanceof PsiFile)) return NO_DESCRIPTORS;
         PsiFile file = (PsiFile) root;
         JspLiteStructure structure = JspLiteStructure.of(file);
         List<FoldingDescriptor> result = new ArrayList<>();
@@ -37,7 +39,7 @@ public final class JspLiteFoldingBuilder extends FoldingBuilderEx implements Dum
             boolean foldable = tag.prefixed() || "script".equalsIgnoreCase(tag.name()) || "style".equalsIgnoreCase(tag.name());
             if (foldable) add(result, file, document, TextRange.create(tag.end(), tag.partner().start()), "...");
         }
-        return result.toArray(FoldingDescriptor.EMPTY_ARRAY);
+        return result.toArray(NO_DESCRIPTORS);
     }
 
     private static void add(List<FoldingDescriptor> result, PsiFile file, Document document, TextRange range, String placeholder) {

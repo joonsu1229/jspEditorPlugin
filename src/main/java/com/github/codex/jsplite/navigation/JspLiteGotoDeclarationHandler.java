@@ -3,6 +3,7 @@ package com.github.codex.jsplite.navigation;
 import com.github.codex.jsplite.JspLiteFileType;
 import com.github.codex.jsplite.lexer.JspLiteLexer;
 import com.github.codex.jsplite.lexer.JspLiteTokenTypes;
+import com.github.codex.jsplite.project.JspLiteMessages;
 import com.github.codex.jsplite.project.JspLiteProjectFiles;
 import com.github.codex.jsplite.structure.JspLiteStructure;
 import com.intellij.codeInsight.navigation.actions.GotoDeclarationHandler;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -77,6 +79,8 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         // 주석을 지운 텍스트로 찾아야 주석 처리된 옛 함수로 이동하지 않는다.
         JspLiteStructure structure = JspLiteStructure.of(file);
         String text = structure.textWithoutComments();
+        PsiElement[] named = namedTargets(file, sourceElement, text, offset);
+        if (named != null) return named;
         Area area = areaAt(text, sourceElement, offset);
         if (area == Area.NONE) return qualifiedCallTargets(file, offset);
         for (JspLiteStructure.Function function : structure.functions()) {
@@ -107,7 +111,33 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         }
         boolean searchScripts = area == Area.SCRIPT || area == Area.STRING;
         PsiElement externalTarget = externalDeclaration(file, symbol, searchScripts, deadline);
-        return externalTarget == null ? null : new PsiElement[]{externalTarget};
+        if (externalTarget != null) return new PsiElement[]{externalTarget};
+        return area == Area.EL && symbol.includeVariables()
+                ? targets(file, symbol.lookupName(), JspLiteModelAttributes.find(file, symbol.lookupName(), deadline)) : null;
+    }
+
+    /** 태그 속성값에 적힌 메시지 키나 CSS 클래스. */
+    private static PsiElement @Nullable [] namedTargets(PsiFile file, PsiElement element, String text, int offset) {
+        IElementType type = PsiUtilCore.getElementType(element);
+        if (type != JspLiteTokenTypes.HTML_STRING && type != JspLiteTokenTypes.STRING) return null;
+        JspLiteMessages.Use message = messageAt(file, offset, JspLiteProjectFiles.variables(file));
+        // 접두어 변수를 이 파일을 include하는 화면에서 정했을 수도 있다.
+        if (message != null && message.keys().isEmpty()) message = messageAt(file, offset, JspLiteProjectFiles.relatedVariables(file));
+        if (message != null) {
+            List<JspLiteUsages.Usage> found = new ArrayList<>();
+            for (JspLiteMessages.Location location : JspLiteMessages.find(file.getProject(), message.keys())) {
+                found.add(new JspLiteUsages.Usage(location.file(), JspLiteProjectFiles.textOf(location.file()), location.offset()));
+            }
+            return targets(file, message.range().substring(text), found);
+        }
+        return targets(file, "", JspLiteStyleClasses.find(file, text, offset, System.nanoTime() + SEARCH_TIMEOUT_NANOS));
+    }
+
+    private static @Nullable JspLiteMessages.Use messageAt(PsiFile file, int offset, Map<String, String> variables) {
+        for (JspLiteMessages.Use use : JspLiteMessages.uses(file, variables)) {
+            if (use.range().containsOffset(offset)) return use;
+        }
+        return null;
     }
 
     /** data-* 속성이나 주석처럼 스크립트가 아닌 곳이라도 app.save( 형태면 JS 함수 호출로 보고 찾는다. */
@@ -122,13 +152,17 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
     }
 
     private static PsiElement @Nullable [] usagesOf(PsiFile file, String text, JspLiteStructure.Function function) {
+        return targets(file, function.name(), JspLiteUsages.find(file, text, function, System.nanoTime() + SEARCH_TIMEOUT_NANOS));
+    }
+
+    private static PsiElement @Nullable [] targets(PsiFile file, String name, List<JspLiteUsages.Usage> usages) {
         List<PsiElement> targets = new ArrayList<>();
         PsiManager psiManager = PsiManager.getInstance(file.getProject());
         VirtualFile current = JspLiteProjectFiles.virtualFile(file);
-        for (JspLiteUsages.Usage usage : JspLiteUsages.find(file, text, function, System.nanoTime() + SEARCH_TIMEOUT_NANOS)) {
+        for (JspLiteUsages.Usage usage : usages) {
             PsiFile usageFile = usage.file().equals(current) ? file : psiManager.findFile(usage.file());
             if (usageFile != null) {
-                targets.add(new OffsetNavigationElement(usageFile, usage.offset(), function.name(), usage.lineText(),
+                targets.add(new OffsetNavigationElement(usageFile, usage.offset(), name, usage.lineText(),
                         usage.file().getName() + ":" + usage.line()));
             }
         }

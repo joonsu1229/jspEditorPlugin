@@ -1,8 +1,10 @@
 package com.github.codex.jsplite.completion;
 
 import com.github.codex.jsplite.JspLiteFileType;
+import com.github.codex.jsplite.lexer.JspLiteTokenTypes;
 import com.github.codex.jsplite.project.JspLiteProjectFiles;
 import com.github.codex.jsplite.project.JspLiteTagLibrary;
+import com.github.codex.jsplite.structure.JspLiteStructure;
 import com.intellij.codeInsight.AutoPopupController;
 import com.intellij.codeInsight.completion.CompletionContributor;
 import com.intellij.codeInsight.completion.CompletionParameters;
@@ -10,11 +12,21 @@ import com.intellij.codeInsight.completion.CompletionResultSet;
 import com.intellij.codeInsight.lookup.LookupElementBuilder;
 import com.intellij.icons.AllIcons;
 import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiFile;
+import com.intellij.psi.search.FilenameIndex;
+import com.intellij.psi.search.GlobalSearchScope;
+import com.intellij.psi.tree.IElementType;
+import com.intellij.psi.util.PsiUtilCore;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +42,8 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern EL_FUNCTION = Pattern.compile("(\\w+):\\w*$");
+    private static final Pattern EVENT_ATTRIBUTE = Pattern.compile("\\son\\w+\\s*=\\s*([\"'])(?:(?!\\1).)*$", Pattern.DOTALL);
+    private static final Pattern MEMBER = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*\\.\\s*[\\w$]*$");
     private static final Pattern SNIPPET_START = Pattern.compile("(?:<%?[=!-]*|\\$\\{?)$");
 
     private static final List<String> DIRECTIVES = List.of(
@@ -93,6 +107,8 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
             return;
         }
 
+        if (isScriptPosition(parameters, text, offset, before) && addScriptFunctions(parameters, result, before)) return;
+
         Matcher tagStart = TAG_START.matcher(before);
         if (tagStart.find()) {
             boolean closing = !tagStart.group(1).isEmpty();
@@ -118,6 +134,61 @@ public final class JspLiteCompletionContributor extends CompletionContributor {
         Matcher snippet = SNIPPET_START.matcher(before);
         addAll(snippet.find() ? result.withPrefixMatcher(snippet.group()) : result,
                 List.of("<% %>", "<%= %>", "<%! %>", "<%-- --%>", "${}"), "JSP snippet");
+    }
+
+    /** 스크립트 블록이나 onclick 같은 이벤트 속성에서 이름을 입력하는 중인지. */
+    private static boolean isScriptPosition(CompletionParameters parameters, CharSequence text, int offset, String before) {
+        IElementType type = PsiUtilCore.getElementType(parameters.getPosition());
+        if (type == JspLiteTokenTypes.HTML_STRING) return EVENT_ATTRIBUTE.matcher(before).find();
+        if (type != JspLiteTokenTypes.FUNCTION && type != JspLiteTokenTypes.VARIABLE && type != JspLiteTokenTypes.PROPERTY
+                && type != JspLiteTokenTypes.PARAMETER && type != JspLiteTokenTypes.IDENTIFIER) return false;
+        // 스크립틀릿 안은 자바다.
+        for (int i = offset - 1; i > 0; i--) {
+            if (text.charAt(i - 1) == '%' && text.charAt(i) == '>') return true;
+            if (text.charAt(i - 1) == '<' && text.charAt(i) == '%') return false;
+        }
+        return true;
+    }
+
+    /** 현재 파일, include된 파일, 연결된 JS의 함수. "app."까지 입력했으면 app의 함수만 넣고 true를 돌려준다. */
+    private static boolean addScriptFunctions(CompletionParameters parameters, CompletionResultSet result, String before) {
+        PsiFile file = parameters.getOriginalFile();
+        Matcher member = MEMBER.matcher(before);
+        String owner = member.find() ? member.group(1) : null;
+        Map<String, String> names = new LinkedHashMap<>();
+        collectFunctions(JspLiteStructure.of(file).functions(), owner, file.getName(), names);
+        Set<VirtualFile> related = new LinkedHashSet<>(JspLiteProjectFiles.includedFiles(file));
+        related.addAll(JspLiteProjectFiles.linkedScripts(file));
+        for (VirtualFile other : related) collectFunctions(other, owner, names);
+        if (owner != null && names.isEmpty() && parameters.getInvocationCount() > 0 && !DumbService.isDumb(file.getProject())) {
+            // 레이아웃에서 불러오는 공통 JS처럼 이 화면에 연결이 안 보이면 직접 Ctrl+Space를 눌렀을 때만 프로젝트에서 찾는다.
+            for (VirtualFile script : FilenameIndex.getAllFilesByExt(file.getProject(), "js", GlobalSearchScope.projectScope(file.getProject()))) {
+                if (JspLiteProjectFiles.textOf(script).contains(owner)) collectFunctions(script, owner, names);
+            }
+        }
+        names.forEach((name, location) -> result.addElement(LookupElementBuilder.create(name)
+                .withInsertHandler((context, item) -> {
+                    CharSequence text = context.getDocument().getCharsSequence();
+                    int tail = context.getTailOffset();
+                    if (tail < text.length() && text.charAt(tail) == '(') return;
+                    context.getDocument().insertString(tail, "()");
+                    context.getEditor().getCaretModel().moveToOffset(tail + 1);
+                })
+                .withTypeText(location, true)
+                .withIcon(AllIcons.Nodes.Function)));
+        return owner != null && !names.isEmpty();
+    }
+
+    private static void collectFunctions(VirtualFile file, String owner, Map<String, String> names) {
+        ProgressManager.checkCanceled();
+        if (file.getName().endsWith(".min.js")) return;
+        collectFunctions(JspLiteProjectFiles.functionsOf(file), owner, file.getName(), names);
+    }
+
+    private static void collectFunctions(List<JspLiteStructure.Function> functions, String owner, String location, Map<String, String> names) {
+        for (JspLiteStructure.Function function : functions) {
+            if (!function.java() && Objects.equals(owner, function.owner())) names.putIfAbsent(function.name(), location);
+        }
     }
 
     private static boolean insideDirective(String before) {

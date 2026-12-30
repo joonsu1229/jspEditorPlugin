@@ -50,7 +50,7 @@ final class JspLiteUsages {
         private final int line;
         private final String lineText;
 
-        private Usage(VirtualFile file, String text, int offset) {
+        Usage(VirtualFile file, String text, int offset) {
             this.file = file;
             this.offset = offset;
             int start = text.lastIndexOf('\n', offset - 1) + 1;

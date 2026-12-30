@@ -61,6 +61,33 @@
                 level="WARNING"
                 implementationClass="com.github.codex.jsplite.inspection.JspLiteUnclosedTagInspection"/>
 
+        <localInspection
+                language="JSP Lite"
+                shortName="JspLiteInclude"
+                displayName="없는 파일이나 자기 자신을 include"
+                groupName="JSP Lite"
+                enabledByDefault="true"
+                level="WARNING"
+                implementationClass="com.github.codex.jsplite.inspection.JspLiteIncludeInspection"/>
+
+        <localInspection
+                language="JSP Lite"
+                shortName="JspLiteMessageKey"
+                displayName=".properties에 없는 메시지 키"
+                groupName="JSP Lite"
+                enabledByDefault="true"
+                level="WARNING"
+                implementationClass="com.github.codex.jsplite.inspection.JspLiteMessageKeyInspection"/>
+
+        <localInspection
+                language="JSP Lite"
+                shortName="JspLiteUnescapedEl"
+                displayName="이스케이프 없이 출력되는 EL (XSS 위험)"
+                groupName="JSP Lite"
+                enabledByDefault="false"
+                level="WARNING"
+                implementationClass="com.github.codex.jsplite.inspection.JspLiteUnescapedElInspection"/>
+
         <completion.contributor
                 language="JSP Lite"
                 implementationClass="com.github.codex.jsplite.completion.JspLiteCompletionContributor"/>
