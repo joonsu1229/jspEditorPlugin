@@ -166,6 +166,14 @@ public class JspLiteLexerTest extends TestCase {
     }
 
     /** 어떤 위치에서 잘린 문서라도 빈틈 없이 끝까지 렉싱해야 한다. */
+    public void testRegexLiteralIsNotCommentOrString() {
+        String text = "<script>\na.replace(/^\\/*/, '');\nb = /[/*\"]/g;\nc = d / 2 / e;\nsave();\n</script>";
+        assertToken(text, "/^\\/*/", "STRING");
+        assertToken(text, "/[/*\"]/g", "STRING");
+        assertToken(text, "e", "VARIABLE");
+        assertToken(text, "save", "FUNCTION");
+    }
+
     public void testEveryPrefixIsCovered() {
         String text = "<%@ include file=\"a\" %><a b=\"<c:out value='${x}'/><%=y(\"z\")%>\"><script>'${a}<%=b%>'+`x`;a<b/*c*/</script>"
                 + "<style>a{b:${c};}</style><!-- d --><%-- e --%>${ {'f':1} }<% g(\"%>";

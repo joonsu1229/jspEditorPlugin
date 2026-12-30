@@ -271,6 +271,40 @@ public class JspLiteEditorTest extends BasePlatformTestCase {
         assertEquals(scrolls, before != scrolling.getVerticalScrollOffset());
     }
 
+    // ---- 다른 JS 파일의 함수로 이동 ----
+
+    public void testGotoOwnedFunctionInScriptWithRegexLiterals() {
+        String declaration = "iKEP.showDialog = function(options) {};";
+        String[] scripts = {
+                "s.replace(/^\\/*/, '');\n" + declaration,
+                "s.replace(/[/*]/g, '');\n" + declaration + "\n/* x */",
+                "a = /'/g; b = 'image/*';\n" + declaration,
+                "u = /https?:\\/\\//; " + declaration,
+                "/* old\n" + declaration + "\n*/",
+                "iKEP.showDialog = function showDialog(options) {};",
+        };
+        for (int i = 0; i < scripts.length; i++) {
+            assertGotoDialog("r" + i, "ikep.js", scripts[i], "<script>\ndialog = new iKEP.show<caret>Dialog({ title : 1 });\n</script>");
+        }
+        String[] pages = {
+                "<script>\ns.replace(/^\\/*/, '');\niKEP.show<caret>Dialog({});\n</script>",
+                "<script>\nvar s = '${x';\niKEP.show<caret>Dialog({});\n</script>",
+                "<a data-fn=\"iKEP.show<caret>Dialog()\">a</a>",
+        };
+        for (int i = 0; i < pages.length; i++) assertGotoDialog("q" + i, "ikep.js", declaration, pages[i]);
+        assertGotoDialog("m", "ikep.min.js", declaration, "<script>\niKEP.show<caret>Dialog({});\n</script>");
+    }
+
+    private void assertGotoDialog(String folder, String scriptName, String script, String page) {
+        // 프로젝트 전체를 찾으므로 앞에서 만든 파일과 겹치지 않게 함수 이름을 다르게 한다.
+        script = script.replace("showDialog", "showDialog_" + folder);
+        page = page.replace("Dialog", "Dialog_" + folder);
+        PsiFile file = myFixture.addFileToProject(folder + "/webapp/js/" + scriptName, script);
+        PsiElement target = gotoTarget(folder + "/webapp/a.jsp", "<script src=\"/js/" + scriptName + "\"></script>\n" + page);
+        assertNotNull(script + "\n" + page, target);
+        assertEquals(file.getVirtualFile(), target.getContainingFile().getVirtualFile());
+    }
+
     // ---- 호출한 곳 찾기 ----
 
     public void testUsagesInSameFile() {

@@ -488,6 +488,12 @@ public final class JspLiteLexer extends LexerBase {
             openQuoted(QUOTE_SHIFT, c);
             return;
         }
+        int regexEnd = c == '/' ? regexEnd(buffer, tokenStart, endOffset) : -1;
+        if (regexEnd >= 0) {
+            tokenType = JspLiteTokenTypes.STRING;
+            tokenEnd = regexEnd;
+            return;
+        }
         lexCode("</script", JspLiteTokenTypes.IDENTIFIER, CODE_KEYWORDS, SCRIPT);
     }
 
@@ -581,6 +587,43 @@ public final class JspLiteLexer extends LexerBase {
         }
         tokenType = operatorType(c);
         tokenEnd = tokenStart + 1;
+    }
+
+    /**
+     * offset의 '/'가 JS 정규식 리터럴의 시작이면 그 끝을, 아니면 -1을 돌려준다.
+     * 정규식 안의 따옴표나 별표를 문자열, 주석의 시작으로 보면 뒤쪽 코드가 통째로 사라진다.
+     */
+    public static int regexEnd(@NotNull CharSequence text, int offset, int end) {
+        if (offset + 1 >= end || text.charAt(offset + 1) == '/' || text.charAt(offset + 1) == '*') return -1;
+        int before = offset - 1;
+        while (before >= 0 && Character.isWhitespace(text.charAt(before))) before--;
+        if (before >= 0 && "(,=:[!&|?{;+".indexOf(text.charAt(before)) < 0 && !endsWithReturn(text, before + 1)) return -1;
+        boolean inClass = false;
+        for (int i = offset + 1; i < end; i++) {
+            char c = text.charAt(i);
+            char next = i + 1 < end ? text.charAt(i + 1) : '\0';
+            // 줄 안에서 닫히지 않거나 JSP/EL이 섞이면 정규식으로 보지 않는다.
+            if (c == '\n' || c == '\r' || c == '<' && next == '%' || c == '$' && next == '{') return -1;
+            if (c == '\\') {
+                if (next == '\n' || next == '\r') return -1;
+                i++;
+            } else if (c == '[') {
+                inClass = true;
+            } else if (c == ']') {
+                inClass = false;
+            } else if (c == '/' && !inClass) {
+                i++;
+                while (i < end && Character.isLetter(text.charAt(i))) i++;
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean endsWithReturn(CharSequence text, int end) {
+        int start = end - "return".length();
+        return start >= 0 && "return".contentEquals(text.subSequence(start, end))
+                && (start == 0 || !Character.isJavaIdentifierPart(text.charAt(start - 1)));
     }
 
     private static IElementType operatorType(char c) {

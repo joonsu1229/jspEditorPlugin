@@ -1,6 +1,7 @@
 package com.github.codex.jsplite.navigation;
 
 import com.github.codex.jsplite.JspLiteFileType;
+import com.github.codex.jsplite.lexer.JspLiteLexer;
 import com.github.codex.jsplite.lexer.JspLiteTokenTypes;
 import com.github.codex.jsplite.project.JspLiteProjectFiles;
 import com.github.codex.jsplite.structure.JspLiteStructure;
@@ -77,10 +78,14 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         JspLiteStructure structure = JspLiteStructure.of(file);
         String text = structure.textWithoutComments();
         Area area = areaAt(text, sourceElement, offset);
-        if (area == Area.NONE) return null;
+        if (area == Area.NONE) return qualifiedCallTargets(file, offset);
         for (JspLiteStructure.Function function : structure.functions()) {
             // 선언 위에서는 반대로 호출한 곳을 보여준다.
-            if (offset >= function.nameOffset() && offset <= function.nameOffset() + function.name().length()) return usagesOf(file, text, function);
+            if (offset >= function.nameOffset() && offset <= function.nameOffset() + function.name().length()) {
+                PsiElement[] usages = usagesOf(file, text, function);
+                if (usages != null) return usages;
+                break;
+            }
         }
         if (area == Area.JAVA || area == Area.IMPORT) {
             VirtualFile javaClass = JspLiteJavaClasses.find(file, text, offset);
@@ -101,8 +106,19 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
             return new PsiElement[]{new OffsetNavigationElement(file, targetOffset, symbol.lookupName())};
         }
         boolean searchScripts = area == Area.SCRIPT || area == Area.STRING;
-        PsiElement externalTarget = externalDeclaration(file, symbol.owner(), symbol.lookupName(), searchScripts, deadline);
+        PsiElement externalTarget = externalDeclaration(file, symbol, searchScripts, deadline);
         return externalTarget == null ? null : new PsiElement[]{externalTarget};
+    }
+
+    /** data-* 속성이나 주석처럼 스크립트가 아닌 곳이라도 app.save( 형태면 JS 함수 호출로 보고 찾는다. */
+    private static PsiElement @Nullable [] qualifiedCallTargets(PsiFile file, int offset) {
+        String text = file.getText();
+        NameAtOffset name = text.isEmpty() ? null : nameAt(text, offset);
+        if (name == null || !looksLikeCall(text, name.end())) return null;
+        SymbolAtOffset symbol = symbolAt(text, offset);
+        if (symbol == null || symbol.owner().isBlank()) return null;
+        PsiElement target = externalDeclaration(file, symbol, true, System.nanoTime() + SEARCH_TIMEOUT_NANOS);
+        return target == null ? null : new PsiElement[]{target};
     }
 
     private static PsiElement @Nullable [] usagesOf(PsiFile file, String text, JspLiteStructure.Function function) {
@@ -133,8 +149,13 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
             return Area.NONE;
         }
         if (isInside(text, offset, "<%", "%>")) return Area.JAVA;
-        if (isInside(text, offset, "${", "}") || isInside(text, offset, "#{", "}")) return Area.EL;
+        if (isInsideEl(text, offset, "${") || isInsideEl(text, offset, "#{")) return Area.EL;
         return type == JspLiteTokenTypes.STRING ? Area.STRING : Area.SCRIPT;
+    }
+
+    /** 닫히지 않은 "${"가 다음 줄의 스크립트까지 EL로 만들지 않게 같은 줄에서만 본다. */
+    private static boolean isInsideEl(String text, int offset, String open) {
+        return isInside(text, offset, open, "}") && text.lastIndexOf(open, offset) > text.lastIndexOf('\n', offset - 1);
     }
 
     private static boolean isInside(String text, int offset, String open, String close) {
@@ -457,6 +478,8 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
                     i += text.charAt(i) == '\\' ? 2 : 1;
                 }
                 i++;
+            } else if (c == '/' && JspLiteLexer.regexEnd(text, i, end) >= 0) {
+                i = JspLiteLexer.regexEnd(text, i, end);
             } else if (text.startsWith("//", i)) {
                 int lineEnd = text.indexOf('\n', i);
                 i = lineEnd < 0 ? end : lineEnd;
@@ -525,7 +548,7 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
 
     private static int ownedDeclarationOffset(String text, String owner, String name, int sourceOffset, long deadline) {
         Pattern owned = Pattern.compile("\\b" + Pattern.quote(owner) + "\\s*\\.\\s*" + Pattern.quote(name)
-                + "\\s*=\\s*(?:function\\s*\\(|(?:async\\s*)?\\([^;{}]*\\)\\s*=>|(?:async\\s*)?[A-Za-z_$][A-Za-z0-9_$]*\\s*=>)");
+                + "\\s*=\\s*(?:function\\b|(?:async\\s*)?\\([^;{}]*\\)\\s*=>|(?:async\\s*)?[A-Za-z_$][A-Za-z0-9_$]*\\s*=>)");
         Matcher matcher = owned.matcher(text);
         while (matcher.find()) {
             if (timedOut(deadline)) return -1;
@@ -579,37 +602,65 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
         return -1;
     }
 
-    private static @Nullable PsiElement externalDeclaration(PsiFile jspFile, String owner, String name, boolean searchScripts, long deadline) {
+    private static @Nullable PsiElement externalDeclaration(PsiFile jspFile, SymbolAtOffset symbol, boolean searchScripts, long deadline) {
         Set<VirtualFile> visited = new LinkedHashSet<>(JspLiteProjectFiles.includedFiles(jspFile));
         if (searchScripts) visited.addAll(JspLiteProjectFiles.linkedScripts(jspFile));
+        ExternalSearch search = new ExternalSearch(jspFile, symbol, deadline);
         for (VirtualFile linked : visited) {
-            if (timedOut(deadline)) return null;
-            PsiElement target = declarationInFile(jspFile, linked, owner, name, deadline);
+            PsiElement target = search.declarationIn(linked);
             if (target != null) return target;
         }
-        if (!searchScripts || DumbService.isDumb(jspFile.getProject())) return null;
-
-        for (VirtualFile script : indexedJavaScriptFiles(jspFile.getProject())) {
-            if (timedOut(deadline)) return null;
-            // 직접 연결하지 않은 압축 라이브러리는 이동 대상으로 의미가 없고 크기만 크다.
-            if (script.getName().endsWith(".min.js") || visited.contains(script)) continue;
-            PsiElement target = declarationInFile(jspFile, script, owner, name, deadline);
-            if (target != null) return target;
+        if (searchScripts && !DumbService.isDumb(jspFile.getProject())) {
+            for (VirtualFile script : indexedJavaScriptFiles(jspFile.getProject())) {
+                if (timedOut(deadline)) break;
+                if (visited.contains(script)) continue;
+                PsiElement target = search.declarationIn(script);
+                if (target != null) return target;
+            }
         }
-        return null;
+        return search.fallback;
     }
 
-    private static @Nullable PsiElement declarationInFile(PsiFile contextFile, VirtualFile script, String owner, String name, long deadline) {
-        if (timedOut(deadline)) return null;
-        // PSI를 만들지 않고 텍스트만 읽어서 후보가 아닌 파일을 빠르게 거른다.
-        String text = JspLiteProjectFiles.textOf(script);
-        if (!text.contains(name)) return null;
-        if (!owner.isBlank() && !text.contains(owner.substring(owner.lastIndexOf('.') + 1).strip())) return null;
-        text = script.getName().endsWith(".js") ? withoutScriptComments(text) : JspLiteStructure.of(text).textWithoutComments();
-        int offset = declarationOffset(text, owner, name, -1, true, deadline);
-        if (offset < 0) return null;
-        PsiFile scriptPsi = PsiManager.getInstance(contextFile.getProject()).findFile(script);
-        return scriptPsi == null ? null : new OffsetNavigationElement(scriptPsi, offset, name);
+    private static final class ExternalSearch {
+        private final PsiFile context;
+        private final SymbolAtOffset symbol;
+        private final long deadline;
+        /**
+         * 주석을 지운 텍스트에서는 못 찾았지만 원문에는 있는 첫 선언.
+         * 주석 판별이 틀렸거나 압축 파일에만 있는 함수라도 이동은 되도록, 다른 곳에 없을 때만 쓴다.
+         */
+        private @Nullable PsiElement fallback;
+
+        private ExternalSearch(PsiFile context, SymbolAtOffset symbol, long deadline) {
+            this.context = context;
+            this.symbol = symbol;
+            this.deadline = deadline;
+        }
+
+        private @Nullable PsiElement declarationIn(VirtualFile file) {
+            if (timedOut(deadline)) return null;
+            // PSI를 만들지 않고 텍스트만 읽어서 후보가 아닌 파일을 빠르게 거른다.
+            String text = JspLiteProjectFiles.textOf(file);
+            String owner = symbol.owner();
+            String name = symbol.lookupName();
+            if (!text.contains(name)) return null;
+            if (!owner.isBlank() && !text.contains(owner.substring(owner.lastIndexOf('.') + 1).strip())) return null;
+            // 압축 라이브러리는 이동 대상으로 의미가 적어 뒤로 미룬다.
+            if (!file.getName().endsWith(".min.js")) {
+                String code = file.getName().endsWith(".js") ? withoutScriptComments(text) : JspLiteStructure.of(text).textWithoutComments();
+                PsiElement target = element(file, declarationOffset(code, owner, name, -1, true, deadline));
+                if (target != null) return target;
+            }
+            if (fallback == null && !symbol.includeVariables()) {
+                fallback = element(file, declarationOffset(text, owner, name, -1, false, deadline));
+            }
+            return null;
+        }
+
+        private @Nullable PsiElement element(VirtualFile file, int offset) {
+            PsiFile target = offset < 0 ? null : PsiManager.getInstance(context.getProject()).findFile(file);
+            return target == null ? null : new OffsetNavigationElement(target, offset, symbol.lookupName());
+        }
     }
 
     /** 위치는 그대로 두고 JS 주석을 공백으로 바꾼다. */
@@ -622,7 +673,7 @@ public final class JspLiteGotoDeclarationHandler implements GotoDeclarationHandl
                 i++;
                 continue;
             }
-            if (text.charAt(i) == '/') {
+            if (text.startsWith("//", i) || text.startsWith("/*", i)) {
                 for (int j = i; j < next; j++) {
                     if (text.charAt(j) != '\n' && text.charAt(j) != '\r') result.setCharAt(j, ' ');
                 }
